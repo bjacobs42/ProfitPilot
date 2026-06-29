@@ -1,0 +1,22 @@
+{
+  "name": "profit-pilot-v2",
+  "version": "2.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "netlify dev",
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "test:connection": "tsx scripts/test-connection.ts",
+    "test:webhook": "tsx scripts/send-test-webhook.ts"
+  },
+  "dependencies": {
+    "@netlify/functions": "^2.8.1",
+    "googleapis": "^144.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "dotenv": "^17.4.2",
+    "tsx": "^4.22.4",
+    "typescript": "^5.4.0"
+  }
+}

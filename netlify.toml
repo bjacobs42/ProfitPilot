@@ -1,0 +1,17 @@
+[build]
+  command = "npm run build"
+
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
+
+[[plugins]]
+  package = "@netlify/plugin-functions-install-core"
+
+[[redirects]]
+  from   = "/api/shopify-webhook"
+  to     = "/.netlify/functions/shopify-webhook"
+  status = 200
+
+[dev]
+  port = 8888
