@@ -17,10 +17,17 @@ function shopifyHeaders(): Record<string, string> {
   return { "X-Shopify-Access-Token": token, "Content-Type": "application/json" };
 }
 
-async function shopifyGet(path: string, params: Record<string, string> = {}): Promise<unknown> {
+async function shopifyGet(path: string, params: Record<string, string> = {}, attempt = 0): Promise<unknown> {
   const url = new URL(`${shopifyBase()}${path}`);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
   const res = await fetch(url.toString(), { headers: shopifyHeaders() });
+
+  if (res.status === 429 && attempt < 3) {
+    const retryAfter = parseInt(res.headers.get("Retry-After") ?? "1", 10);
+    await new Promise(r => setTimeout(r, retryAfter * 1000));
+    return shopifyGet(path, params, attempt + 1);
+  }
+
   if (!res.ok) throw new Error(`Shopify ${path} failed: ${res.status} ${await res.text()}`);
   return res.json();
 }
@@ -54,11 +61,8 @@ export interface ShopifyRefund {
 }
 
 export interface DayShopifyData {
-  grossRevenue: number;   // EUR sum of non-cancelled orders
-  refunds: number;        // EUR sum of refund transactions for that day
-  usdNetRevenue: number;  // USD equivalent of gross (from presentment_money)
-  netRevenue: number;     // EUR gross - refunds
-  transactions: number;   // count of non-cancelled orders
+  refunds: number;        // EUR sum of refund transactions for that day — written to col D
+  usdNetRevenue: number;  // USD gross revenue — written to col F
 }
 
 
@@ -125,23 +129,20 @@ export async function calculateDayTotals(dateStr: string): Promise<DayShopifyDat
     fetchRefundsForDate(dateStr),
   ]);
 
-  // Gross revenue = sum of non-cancelled orders total_price
-  const activeOrders = orders.filter(o => o.cancelled_at === null);
-  const grossRevenue = activeOrders.reduce((sum, o) => sum + parseFloat(o.total_price), 0);
-  const transactions = activeOrders.length;
+  const grossRevenue = orders
+    .filter(o => o.cancelled_at === null)
+    .reduce((sum, o) => sum + parseFloat(o.total_price), 0);
 
-  // Refunds on this date
   const refundTotal = refunds.reduce((sum, r) => {
-    const txSum = (r.transactions ?? [])
+    return sum + (r.transactions ?? [])
       .filter(t => t.kind === "refund" && t.status === "success")
       .reduce((s, t) => s + parseFloat(t.amount), 0);
-    return sum + txSum;
   }, 0);
 
-  const netRevenue = grossRevenue - refundTotal;
-  const usdNetRevenue = eurToUsd(grossRevenue); // gross in USD for the USD column
-
-  return { grossRevenue, refunds: refundTotal, usdNetRevenue, netRevenue, transactions };
+  return {
+    refunds:       refundTotal,
+    usdNetRevenue: eurToUsd(grossRevenue),
+  };
 }
 
 // Verify Shopify webhook HMAC signature

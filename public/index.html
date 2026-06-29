@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ProfitPilot — Manual Sync</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #f4f4f5;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .card {
+      background: #fff;
+      border-radius: 14px;
+      padding: 36px;
+      width: 100%;
+      max-width: 440px;
+      box-shadow: 0 2px 16px rgba(0,0,0,0.07);
+    }
+    h1 { font-size: 1.2rem; font-weight: 600; color: #111; margin-bottom: 28px; }
+    label {
+      display: block;
+      font-size: 0.8rem;
+      font-weight: 500;
+      color: #666;
+      margin-bottom: 5px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    input {
+      width: 100%;
+      padding: 10px 13px;
+      border: 1.5px solid #e4e4e7;
+      border-radius: 8px;
+      font-size: 0.95rem;
+      color: #111;
+      background: #fafafa;
+      margin-bottom: 18px;
+      transition: border-color 0.15s;
+    }
+    input:focus { outline: none; border-color: #6366f1; background: #fff; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    button {
+      width: 100%;
+      padding: 12px;
+      background: #6366f1;
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      font-size: 0.95rem;
+      font-weight: 500;
+      cursor: pointer;
+      margin-top: 6px;
+      transition: background 0.15s, opacity 0.15s;
+    }
+    button:hover:not(:disabled) { background: #4f46e5; }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    #result {
+      margin-top: 20px;
+      padding: 14px 16px;
+      border-radius: 8px;
+      font-size: 0.875rem;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      display: none;
+    }
+    #result.success { background: #f0fdf4; color: #15803d; border: 1px solid #bbf7d0; }
+    #result.error   { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>ProfitPilot — Manual Sync</h1>
+    <form id="form" autocomplete="off">
+      <label for="secret">Secret</label>
+      <input type="password" id="secret" placeholder="••••••••••">
+
+      <div class="row">
+        <div>
+          <label for="start">From</label>
+          <input type="date" id="start" required>
+        </div>
+        <div>
+          <label for="end">To</label>
+          <input type="date" id="end" required>
+        </div>
+      </div>
+
+      <button type="submit" id="btn">Sync</button>
+    </form>
+    <div id="result"></div>
+  </div>
+
+  <script>
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const last = new Date(y, now.getMonth() + 1, 0).getDate();
+    document.getElementById('start').value = y + '-' + m + '-01';
+    document.getElementById('end').value   = y + '-' + m + '-' + String(last).padStart(2, '0');
+
+    document.getElementById('form').addEventListener('submit', async function (e) {
+      e.preventDefault();
+      const btn    = document.getElementById('btn');
+      const result = document.getElementById('result');
+      const start  = document.getElementById('start').value;
+      const end    = document.getElementById('end').value;
+
+      if (start > end) {
+        result.style.display = 'block';
+        result.className = 'error';
+        result.textContent = 'Start date must be on or before end date.';
+        return;
+      }
+
+      btn.disabled = true;
+      btn.textContent = 'Syncing…';
+      result.style.display = 'none';
+
+      try {
+        const res = await fetch('/api/manual-sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            secret:    document.getElementById('secret').value,
+            startDate: start,
+            endDate:   end,
+          }),
+        });
+
+        const data = await res.json();
+        result.style.display = 'block';
+
+        if (res.ok) {
+          const dayWord = data.updated === 1 ? 'day' : 'days';
+          let msg = '✓ Updated ' + data.updated + ' ' + dayWord + '.';
+          if (data.errors && data.errors.length) {
+            msg += '\n' + data.errors.length + ' error(s):\n' + data.errors.join('\n');
+          }
+          result.className = 'success';
+          result.textContent = msg;
+        } else {
+          result.className = 'error';
+          result.textContent = '✕ ' + (data.error ?? 'Something went wrong.');
+        }
+      } catch (err) {
+        result.style.display = 'block';
+        result.className = 'error';
+        result.textContent = '✕ Network error — is the server running?';
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Sync';
+      }
+    });
+  </script>
+</body>
+</html>

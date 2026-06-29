@@ -39,9 +39,8 @@ async function reconcileMonth(
       ]);
 
       const changed =
-        Math.abs(current.grossRevenue - fresh.grossRevenue) > 0.01 ||
         Math.abs(current.refunds      - fresh.refunds)      > 0.01 ||
-        Math.abs(current.transactions - fresh.transactions) > 0.5;
+        Math.abs(current.usdNetRevenue - fresh.usdNetRevenue) > 0.01;
 
       if (changed) {
         console.log(`[reconcile] ${dateStr} drift detected — updating`);

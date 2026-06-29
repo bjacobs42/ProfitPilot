@@ -95,16 +95,11 @@ export async function listSheets(sheets: sheets_v4.Sheets, spreadsheetId: string
 }
 
 export interface DayTotals {
-  grossRevenue: number;   // EUR
-  refunds: number;        // EUR
-  usdNetRevenue: number;  // USD
-  netRevenue: number;     // EUR
-  transactions: number;
+  refunds: number;        // EUR — col D
+  usdNetRevenue: number;  // USD — col F
 }
 
-// Read current raw values for a specific day.
-// UNFORMATTED_VALUE returns the underlying number regardless of locale display
-// format (e.g. "€ 0,00" in the sheet arrives here as 0).
+// Read the automated columns for drift detection during reconciliation.
 export async function readDayValues(
   sheets: sheets_v4.Sheets,
   spreadsheetId: string,
@@ -112,7 +107,8 @@ export async function readDayValues(
   dayOfMonth: number,
 ): Promise<DayTotals> {
   const row = dayToRow(dayOfMonth);
-  const range = `'${tabName}'!${COL.GROSS_REV}${row}:${COL.TRANSACTIONS}${row}`;
+  // Read D:F (Refunds, %Refund formula, USD Net Revenue)
+  const range = `'${tabName}'!${COL.REFUNDS}${row}:${COL.USD_NET_REV}${row}`;
   const res = await sheets.spreadsheets.values.get({
     spreadsheetId,
     range,
@@ -120,19 +116,14 @@ export async function readDayValues(
   });
   const [r] = res.data.values ?? [[]];
   const num = (v: unknown) => Number(v) || 0;
-  // C=0 D=1 E=2 F=3 G=4 H=5 I=6 J=7 K=8  (relative to col C)
+  // D=0  E=1 (formula, skip)  F=2
   return {
-    grossRevenue:  num(r?.[0]),
-    refunds:       num(r?.[1]),
-    usdNetRevenue: num(r?.[3]),
-    netRevenue:    num(r?.[4]),
-    transactions:  num(r?.[8]),
+    refunds:       num(r?.[0]),
+    usdNetRevenue: num(r?.[2]),
   };
 }
 
-// Write raw data columns for one day.
-// Values are passed as JavaScript numbers with RAW so the sheet's own locale
-// formatting (€, comma decimal) is preserved — we never write formatted strings.
+// Write only the three automated columns — everything else the user fills in manually.
 export async function writeDayTotals(
   sheets: sheets_v4.Sheets,
   spreadsheetId: string,
@@ -148,11 +139,8 @@ export async function writeDayTotals(
   const push = (col: string, value: number) =>
     data.push({ range: `'${tabName}'!${col}${row}`, values: [[value]] });
 
-  push(COL.GROSS_REV,    r2(totals.grossRevenue));
-  push(COL.REFUNDS,      r2(totals.refunds));
-  push(COL.USD_NET_REV,  r2(totals.usdNetRevenue));
-  push(COL.NET_REV,      r2(totals.netRevenue));
-  push(COL.TRANSACTIONS, totals.transactions);
+  push(COL.REFUNDS,     r2(totals.refunds));
+  push(COL.USD_NET_REV, r2(totals.usdNetRevenue));
 
   if (adSpend !== undefined) {
     push(COL.AD_SPEND, r2(adSpend));

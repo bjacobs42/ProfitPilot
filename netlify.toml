@@ -1,5 +1,6 @@
 [build]
   command = "npm run build"
+  publish = "public"
 
 [functions]
   directory = "netlify/functions"
@@ -11,6 +12,11 @@
 [[redirects]]
   from   = "/api/shopify-webhook"
   to     = "/.netlify/functions/shopify-webhook"
+  status = 200
+
+[[redirects]]
+  from   = "/api/manual-sync"
+  to     = "/.netlify/functions/manual-sync"
   status = 200
 
 [dev]
