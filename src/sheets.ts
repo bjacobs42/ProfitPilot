@@ -152,6 +152,25 @@ export async function writeDayTotals(
   });
 }
 
+// Write only the Ad Spend column (I) for one day — does not touch any Shopify columns.
+export async function writeAdSpend(
+  sheets: sheets_v4.Sheets,
+  spreadsheetId: string,
+  tabName: string,
+  dayOfMonth: number,
+  adSpend: number,
+): Promise<void> {
+  const row = dayToRow(dayOfMonth);
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  await sheets.spreadsheets.values.batchUpdate({
+    spreadsheetId,
+    requestBody: {
+      valueInputOption: "RAW",
+      data: [{ range: `'${tabName}'!${COL.AD_SPEND}${row}`, values: [[r2(adSpend)]] }],
+    },
+  });
+}
+
 // Adjust the number of data rows in a newly duplicated month tab to match
 // daysInMonth. Detects current row count by scanning column B for date values,
 // then deletes excess rows or inserts new ones (inheriting format from the row

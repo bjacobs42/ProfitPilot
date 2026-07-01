@@ -7,7 +7,8 @@
     "build": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
     "test:connection": "tsx scripts/test-connection.ts",
-    "test:webhook": "tsx scripts/send-test-webhook.ts"
+    "test:webhook": "tsx scripts/send-test-webhook.ts",
+    "test:ads": "tsx scripts/test-ads.ts"
   },
   "dependencies": {
     "@netlify/functions": "^2.8.1",

@@ -1,0 +1,167 @@
+# ProfitPilot V2 — CLAUDE.md
+
+## What this project does
+
+Event-driven automation that keeps a Google Sheets profit tracker up to date.
+- Shopify webhooks → near real-time updates to Refunds and USD Net Revenue
+- Google Ads scheduled sync → daily Ad Spend update
+- Daily reconciliation → catches any missed webhooks
+- Manual sync UI → backfill any date range on demand
+
+---
+
+## Project layout
+
+```
+src/
+  dates.ts          — Amsterdam timezone helpers (all date logic lives here)
+  sheets.ts         — Google Sheets + Drive client (read, write, tab management)
+  shopify.ts        — Shopify REST API client + HMAC verification
+  googleads.ts      — Google Ads REST API client (OAuth2, GAQL query)
+
+netlify/functions/
+  shopify-webhook.mts   — POST /api/shopify-webhook  (real-time Shopify events)
+  scheduled-sync.mts    — Daily 04:00 UTC (06:00 AMS) Shopify reconciliation
+  ads-sync.mts          — Daily 23:00 UTC (01:00 AMS) Google Ads spend sync
+  manual-sync.mts       — POST /api/manual-sync  (date-range backfill API)
+
+public/
+  index.html        — Manual sync UI (served at /)
+
+scripts/
+  test-connection.ts    — npm run test:connection  (Sheets auth + read/write smoke test)
+  send-test-webhook.ts  — npm run test:webhook [topic]  (sends signed fake webhook)
+  test-ads.ts           — npm run test:ads [DD-MM-YYYY]  (Google Ads API smoke test)
+```
+
+---
+
+## Sheet column map
+
+Row layout (CSV reference: `BJ _ Profit Sheet 2026 - Juni.csv`):
+
+| Col | Field | Written by |
+|-----|-------|------------|
+| A | Day name (Monday…) | `populateMonthDates` on tab creation |
+| B | Date (DD-MM-YYYY) | `populateMonthDates` on tab creation |
+| C | Gross Revenue | **manual** |
+| D | Refunds | Shopify sync |
+| E | % Refund | formula |
+| F | USD Net Revenue | Shopify sync (EUR gross × `EUR_USD_RATE`) |
+| G | Net Revenue | **manual** |
+| H | Cost of Goods | formula |
+| I | Ad Spend | Google Ads sync |
+| J | Guy Fee | **manual** |
+| K | Transactions | **manual** |
+| L | Team Costs | **manual** |
+| M | Operations | formula/manual |
+| N | Gross Profit | formula |
+| O | Net Profit | formula |
+| P | ROAS | formula |
+| Q | Profit % | formula |
+| R | COG % | formula |
+| S | B.E ROAS | formula |
+| T | Comments | **manual** |
+
+Row index: `dayOfMonth + 1` (header = row 1, day 1 = row 2).
+Totals row: `daysInMonth + 2`.
+Tab names: `Jan Feb Mrt Apr Mei Jun Jul Aug Sep Okt Nov Dec`.
+Spreadsheet name: `"${SPREADSHEET_NAME_PREFIX} ${year}"` (env default: `"BJ Profit Sheet"`).
+
+---
+
+## Key functions
+
+### `src/dates.ts`
+- `nowInAmsterdam()` → `{year, month, day}` for today
+- `isoToAmsterdamDDMMYYYY(iso)` → `"DD-MM-YYYY"`
+- `isoToYMD(iso)` → `{year, month, day}`
+- `dayBoundsAmsterdam(dateStr)` → `{start, end}` ISO strings with correct DST offset — used for Shopify API filters
+
+### `src/sheets.ts`
+- `readDayValues(sheets, id, tab, day)` → `{refunds, usdNetRevenue}` via `UNFORMATTED_VALUE`
+- `writeDayTotals(sheets, id, tab, day, totals, adSpend?)` → writes D, F, optionally I
+- `writeAdSpend(sheets, id, tab, day, adSpend)` → writes only column I
+- `adjustMonthRows(sheets, id, tab, month, year)` → adds/removes rows to match month length; detects current row count by scanning col B for `DD-MM-YYYY` pattern
+- `createMonthTab(sheets, id, tab, year, month, allSheets)` → duplicates Template, adjusts rows, populates dates
+- `populateMonthDates(sheets, id, tab, year, month)` → writes A1, A2:A{N}, B2:B{N}, B{totalsRow}
+- `findSpreadsheetId(name)` → Drive search by exact name
+- Auth: `GOOGLE_CLIENT_EMAIL` + `GOOGLE_PRIVATE_KEY` (service account, `\n` escaped in env)
+
+### `src/shopify.ts`
+- `calculateDayTotals(dateStr)` → `{refunds, usdNetRevenue}` — fetches orders + refunds in parallel
+- `verifyWebhookSignature(rawBody, sig)` → HMAC-SHA256 with `SHOPIFY_WEBHOOK_SECRET`
+- `shopifyGet` has retry logic: backs off using `Retry-After` header on 429, up to 3 attempts
+- API version: `2024-10`
+
+### `src/googleads.ts`
+- `getAdSpendForDate(dateStr)` → EUR spend as a number
+- Auth: OAuth2 via `google.auth.OAuth2` from `googleapis` package (no extra dependency)
+- Uses Google Ads REST API v17, GAQL query on `campaign` resource
+- Returns `sum(costMicros) / 1_000_000`
+
+---
+
+## Scheduled functions
+
+| Function | Cron | UTC | Amsterdam |
+|----------|------|-----|-----------|
+| `scheduled-sync.mts` | `0 4 * * *` | 04:00 | 06:00 (summer) |
+| `ads-sync.mts` | `0 23 * * *` | 23:00 | 01:00 (summer) |
+
+---
+
+## Environment variables
+
+| Variable | Used in | Notes |
+|----------|---------|-------|
+| `GOOGLE_CLIENT_EMAIL` | sheets.ts | Service account email |
+| `GOOGLE_PRIVATE_KEY` | sheets.ts | Full RSA key; Netlify stores `\n` literally, code replaces them |
+| `GOOGLE_DRIVE_FOLDER_ID` | scheduled-sync.mts | New year spreadsheets created here |
+| `SPREADSHEET_NAME_PREFIX` | sheets.ts | Default: `"BJ Profit Sheet"` |
+| `SHOPIFY_STORE_DOMAIN` | shopify.ts | e.g. `store.myshopify.com` |
+| `SHOPIFY_ACCESS_TOKEN` | shopify.ts | `shpat_...` |
+| `SHOPIFY_WEBHOOK_SECRET` | shopify.ts | Same secret for all webhook topics |
+| `EUR_USD_RATE` | shopify.ts | Fixed rate fallback `1.09`; update when rate drifts |
+| `MANUAL_SYNC_SECRET` | manual-sync.mts | Empty string is valid (matches empty env var) |
+| `GOOGLE_ADS_DEVELOPER_TOKEN` | googleads.ts | From Ads Manager → Tools → API Centre |
+| `GOOGLE_ADS_CUSTOMER_ID` | googleads.ts | 10-digit sub-account ID, hyphens stripped internally |
+| `GOOGLE_ADS_LOGIN_CUSTOMER_ID` | googleads.ts | Required — MCC manager account ID |
+
+---
+
+## Shopify webhooks to register
+
+Endpoint: `https://your-site.netlify.app/api/shopify-webhook`
+
+Topics: `orders/create`, `orders/updated`, `orders/cancelled`, `refunds/create`,
+`shopify_payments/dispute/create`, `shopify_payments/dispute/update`
+
+---
+
+## Running locally
+
+```bash
+npm run dev              # netlify dev — functions on :8888, UI at /
+npm run test:connection  # Sheets auth smoke test (writes canary, restores)
+npm run test:webhook     # Send signed fake webhook (server must be running)
+npm run test:ads         # Google Ads API smoke test [DD-MM-YYYY optional]
+npx tsc --noEmit         # Type check
+```
+
+Trigger scheduled functions manually while `netlify dev` is running:
+```bash
+curl -X POST http://localhost:8888/.netlify/functions/scheduled-sync
+curl -X POST http://localhost:8888/.netlify/functions/ads-sync
+```
+
+---
+
+## Design decisions worth knowing
+
+- **Only D, F, I are ever written automatically** — all other columns are manual or formula-driven. Never add writes to other columns without explicit instruction.
+- **Recalculation strategy** — never increment; always fetch the full day from Shopify and overwrite.
+- **Rate limits** — manual sync processes days sequentially (not parallel) to stay within Shopify's 2 req/s. Reconciliation uses `Promise.allSettled` per month (parallel days) which is fine for the smaller daily window.
+- **`writeDayTotals` vs `writeAdSpend`** — keep these separate so Shopify and Ads syncs never overwrite each other's columns.
+- **Number format** — read with `UNFORMATTED_VALUE` (returns raw numbers, not `"€ 0,00"`). Write JavaScript numbers with `valueInputOption: "RAW"` — the sheet's locale formatting applies automatically.
+- **Template tab** — month tabs are created by duplicating a hidden `"Template"` sheet. `adjustMonthRows` then deletes/inserts rows to match the month's actual day count, using the previous row as a formatting template.
