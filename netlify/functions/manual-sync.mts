@@ -1,5 +1,6 @@
 import type { Handler, HandlerEvent } from "@netlify/functions";
 import { calculateDayTotals } from "../../src/shopify.js";
+import { getAdSpendForDate } from "../../src/googleads.js";
 import {
   getSheetsClient,
   findSpreadsheetId,
@@ -114,8 +115,11 @@ export const handler: Handler = async (event: HandlerEvent) => {
         const dd = String(day).padStart(2, "0");
         const mm = String(group.month).padStart(2, "0");
         const dateStr = `${dd}-${mm}-${group.year}`;
-        const totals = await calculateDayTotals(dateStr);
-        await writeDayTotals(sheets, spreadsheetId, tabName, day, totals);
+        const [totals, adSpend] = await Promise.all([
+          calculateDayTotals(dateStr),
+          getAdSpendForDate(dateStr),
+        ]);
+        await writeDayTotals(sheets, spreadsheetId, tabName, day, totals, adSpend);
         updated++;
       } catch (err) {
         errors.push(String(err));

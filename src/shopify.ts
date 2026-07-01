@@ -95,11 +95,17 @@ async function fetchOrdersForDate(dateStr: string): Promise<ShopifyOrder[]> {
 
 // Fetch refunds created on a given Amsterdam-local date
 async function fetchRefundsForDate(dateStr: string): Promise<ShopifyRefund[]> {
-  const { start, end } = dayBoundsAmsterdam(dateStr);
+  const [dd, mm, yyyy] = dateStr.split("-");
+  // Use plain UTC dates to avoid parsing the offset-bearing string from dayBoundsAmsterdam.
+  // The refund filter uses isoToAmsterdamDDMMYYYY, so timezone accuracy is preserved there.
+  const dayEnd = new Date(`${yyyy}-${mm}-${dd}T23:59:59Z`);
+  const windowEnd   = dayEnd.toISOString();
+  const windowStart = new Date(dayEnd.getTime() - 60 * 24 * 60 * 60 * 1000).toISOString();
+
   const data = await shopifyGet("/orders.json", {
     status: "any",
-    updated_at_min: start,
-    updated_at_max: end,
+    created_at_min: windowStart,
+    created_at_max: windowEnd,
     limit: "250",
     fields: "id,refunds",
   }) as { orders: Array<{ id: number; refunds: ShopifyRefund[] }> };
