@@ -171,6 +171,9 @@ export async function writeAdSpend(
   });
 }
 
+// Totals-row columns that hold a =SUM(X2:X{lastDataRow}) formula in Template.
+const TOTALS_SUM_COLUMNS = ["C", "D", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O"];
+
 // Adjust the number of data rows in a newly duplicated month tab to match
 // daysInMonth. Detects current row count by scanning column B for date values,
 // then deletes excess rows or inserts new ones (inheriting format from the row
@@ -191,7 +194,10 @@ export async function adjustMonthRows(
     ?.properties?.sheetId;
   if (sheetId == null) throw new Error(`Tab not found: ${tabName}`);
 
-  // Detect current data row count by scanning col B from row 2 downward
+  // Detect current data row count by scanning col B from row 2 downward.
+  // Track the furthest matching row instead of stopping at the first gap —
+  // a stray blank row before the totals row must not be mistaken for the
+  // end of the data range.
   const res = await sheets.spreadsheets.values.get({
     spreadsheetId,
     range: `'${tabName}'!B2:B`,
@@ -199,10 +205,9 @@ export async function adjustMonthRows(
   const datePattern = /^\d{2}-\d{2}-\d{4}$/;
   const colB = res.data.values ?? [];
   let currentDataRows = 0;
-  for (const [val] of colB) {
-    if (datePattern.test(val ?? "")) currentDataRows++;
-    else break;
-  }
+  colB.forEach(([val], i) => {
+    if (datePattern.test(val ?? "")) currentDataRows = i + 1;
+  });
 
   const diff = daysInMonth - currentDataRows;
   if (diff === 0) return;
@@ -235,9 +240,49 @@ export async function adjustMonthRows(
         inheritFromBefore: true,
       },
     });
+    // inheritFromBefore only copies formatting, not the per-row formulas
+    // (C, E, G, H, J, K, N, O, P, Q, R, S). Copy them down from the last
+    // existing data row so new rows (e.g. day 31 in a 31-day month) actually
+    // compute instead of sitting blank.
+    requests.push({
+      copyPaste: {
+        source: {
+          sheetId,
+          startRowIndex: currentDataRows,
+          endRowIndex:   currentDataRows + 1,
+          startColumnIndex: 0,
+          endColumnIndex: 20, // A:T
+        },
+        destination: {
+          sheetId,
+          startRowIndex: currentDataRows + 1,
+          endRowIndex:   currentDataRows + 1 + diff,
+          startColumnIndex: 0,
+          endColumnIndex: 20,
+        },
+        pasteType: "PASTE_FORMULA",
+      },
+    });
   }
 
   await sheets.spreadsheets.batchUpdate({ spreadsheetId, requestBody: { requests } });
+
+  // Inserting/deleting rows shifts the totals row itself down/up correctly,
+  // but does not extend or shrink its =SUM(X2:X31) ranges — those stay
+  // pinned to Template's original day count. Rewrite them to match the
+  // actual month length so totals don't silently exclude/include rows.
+  const lastDataRow = daysInMonth + 1;
+  const totalsRow = daysInMonth + 2;
+  await sheets.spreadsheets.values.batchUpdate({
+    spreadsheetId,
+    requestBody: {
+      valueInputOption: "USER_ENTERED",
+      data: TOTALS_SUM_COLUMNS.map(col => ({
+        range: `'${tabName}'!${col}${totalsRow}`,
+        values: [[`=SUM(${col}2:${col}${lastDataRow})`]],
+      })),
+    },
+  });
 }
 
 // Create a new month tab by duplicating the Template, then immediately fix its
@@ -305,7 +350,11 @@ export async function populateMonthDates(
   await sheets.spreadsheets.values.batchUpdate({
     spreadsheetId,
     requestBody: {
-      valueInputOption: "RAW",
+      // USER_ENTERED (not RAW) so Sheets parses the DD-MM-YYYY strings into real
+      // Date-typed cells matching Template — RAW stores them as literal text,
+      // which Sheets then flags as forced-text (leading apostrophe) since they
+      // look like dates.
+      valueInputOption: "USER_ENTERED",
       data: [
         { range: `'${tabName}'!A1`,                    values: [[monthName]] },
         { range: `'${tabName}'!A2:A${lastDataRow}`,    values: dayNameValues },
