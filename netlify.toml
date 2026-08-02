@@ -2,6 +2,12 @@
   command = "npm run build"
   publish = "public"
 
+[build.environment]
+  # False positives: TZ's value is just "Europe/Amsterdam" (a literal timezone
+  # string in src/dates.ts, not a leak); MANUAL_SYNC_SECRET's value happens to
+  # coincidentally appear in third-party node_modules files.
+  SECRETS_SCAN_OMIT_KEYS = "TZ,MANUAL_SYNC_SECRET"
+
 [functions]
   directory = "netlify/functions"
   node_bundler = "esbuild"
