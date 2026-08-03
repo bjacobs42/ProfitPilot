@@ -47,7 +47,7 @@ Row layout (CSV reference: `BJ _ Profit Sheet 2026 - Juni.csv`):
 | C | Gross Revenue | **manual** |
 | D | Refunds | Shopify sync |
 | E | % Refund | formula |
-| F | USD Net Revenue | Shopify sync (EUR gross × `EUR_USD_RATE`) |
+| F | USD Net Revenue | Shopify sync (store currency is USD — no conversion) |
 | G | Net Revenue | **manual** |
 | H | Cost of Goods | formula |
 | I | Ad Spend | Google Ads sync |
@@ -122,7 +122,6 @@ Spreadsheet name: `"${SPREADSHEET_NAME_PREFIX} ${year}"` (env default: `"BJ Prof
 | `SHOPIFY_STORE_DOMAIN` | shopify.ts | e.g. `store.myshopify.com` |
 | `SHOPIFY_ACCESS_TOKEN` | shopify.ts | `shpat_...` |
 | `SHOPIFY_WEBHOOK_SECRET` | shopify.ts | Same secret for all webhook topics |
-| `EUR_USD_RATE` | shopify.ts | Fixed rate fallback `1.09`; update when rate drifts |
 | `MANUAL_SYNC_SECRET` | manual-sync.mts | Empty string is valid (matches empty env var) |
 | `GOOGLE_ADS_DEVELOPER_TOKEN` | googleads.ts | From Ads Manager → Tools → API Centre |
 | `GOOGLE_ADS_CUSTOMER_ID` | googleads.ts | 10-digit sub-account ID, hyphens stripped internally |

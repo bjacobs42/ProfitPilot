@@ -20,7 +20,7 @@ export const COL = {
   DAY_NAME:    "A",
   DATE:        "B",
   GROSS_REV:   "C", // write: Shopify gross revenue (EUR)
-  REFUNDS:     "D", // write: Shopify refunds (EUR)
+  REFUNDS:     "D", // write: Shopify refunds (USD)
   PCT_REFUND:  "E", // formula — never write
   USD_NET_REV: "F", // write: Shopify net revenue (USD)
   NET_REV:     "G", // write: Shopify net revenue (EUR)
@@ -95,7 +95,7 @@ export async function listSheets(sheets: sheets_v4.Sheets, spreadsheetId: string
 }
 
 export interface DayTotals {
-  refunds: number;        // EUR — col D
+  refunds: number;        // USD — col D
   usdNetRevenue: number;  // USD — col F
 }
 

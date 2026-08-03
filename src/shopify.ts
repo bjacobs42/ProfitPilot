@@ -61,7 +61,7 @@ export interface ShopifyRefund {
 }
 
 export interface DayShopifyData {
-  refunds: number;        // EUR sum of refund transactions for that day — written to col D
+  refunds: number;        // USD sum of refund transactions for that day — written to col D
   usdNetRevenue: number;  // USD gross revenue — written to col F
 }
 
@@ -121,20 +121,13 @@ async function fetchRefundsForDate(dateStr: string): Promise<ShopifyRefund[]> {
   return refunds;
 }
 
-// EUR/USD exchange rate — Shopify stores presentment in order currency.
-// We use a simple approach: total_price is in shop currency (EUR),
-// and we approximate USD from a fixed rate env var or fallback 1.08
-function eurToUsd(eur: number): number {
-  const rate = parseFloat(process.env.EUR_USD_RATE ?? "1.09");
-  return eur * rate;
-}
-
 export async function calculateDayTotals(dateStr: string): Promise<DayShopifyData> {
   const [orders, refunds] = await Promise.all([
     fetchOrdersForDate(dateStr),
     fetchRefundsForDate(dateStr),
   ]);
 
+  // Store currency is USD — total_price is already USD, no conversion needed.
   const grossRevenue = orders
     .filter(o => o.cancelled_at === null)
     .reduce((sum, o) => sum + parseFloat(o.total_price), 0);
@@ -147,7 +140,7 @@ export async function calculateDayTotals(dateStr: string): Promise<DayShopifyDat
 
   return {
     refunds:       refundTotal,
-    usdNetRevenue: eurToUsd(grossRevenue),
+    usdNetRevenue: grossRevenue,
   };
 }
 
