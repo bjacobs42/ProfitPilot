@@ -23,6 +23,14 @@ export default async function handler(): Promise<void> {
 
   console.log(`[ads-sync] Syncing ad spend for ${dateStr}`);
 
+  // Kick off the Ads fetch immediately — it has no dependency on the Sheets
+  // lookup below, so let them run concurrently instead of serially.
+  // Attach a no-op handler so an early return below (before we await it)
+  // can't turn a rejection into an unhandled rejection; the real error still
+  // surfaces at `await adSpendPromise`.
+  const adSpendPromise = getAdSpendForDate(dateStr);
+  adSpendPromise.catch(() => {});
+
   const spreadsheetId = await findSpreadsheetId(spreadsheetName(year));
   if (!spreadsheetId) {
     console.error(`[ads-sync] Spreadsheet not found for ${year}`);
@@ -38,7 +46,7 @@ export default async function handler(): Promise<void> {
   }
 
   try {
-    const adSpend = await getAdSpendForDate(dateStr);
+    const adSpend = await adSpendPromise;
     console.log(`[ads-sync] ${dateStr} spend: ${adSpend}`);
     await writeAdSpend(sheets, spreadsheetId, tabName, day, adSpend);
     console.log(`[ads-sync] Done`);

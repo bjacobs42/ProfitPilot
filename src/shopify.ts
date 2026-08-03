@@ -1,5 +1,6 @@
 import { createHmac } from "crypto";
 import { isoToAmsterdamDDMMYYYY, isoToYMD, dayBoundsAmsterdam } from "./dates.js";
+import { getUsdToEurRate } from "./currency.js";
 
 export { isoToAmsterdamDDMMYYYY as isoDateToDDMMYYYY, isoToYMD as isoDateToYMD };
 
@@ -61,8 +62,8 @@ export interface ShopifyRefund {
 }
 
 export interface DayShopifyData {
-  refunds: number;        // USD sum of refund transactions for that day — written to col D
-  usdNetRevenue: number;  // USD gross revenue — written to col F
+  refunds: number;          // EUR — converted from native USD via live daily FX rate — written to col D
+  grossRevenueEur: number;  // EUR gross order revenue — converted from native USD via live daily FX rate — written to col C. Net Revenue (col F) is a user-managed formula (Gross − Refund), not written here.
 }
 
 
@@ -127,7 +128,7 @@ export async function calculateDayTotals(dateStr: string): Promise<DayShopifyDat
     fetchRefundsForDate(dateStr),
   ]);
 
-  // Store currency is USD — total_price is already USD, no conversion needed.
+  // Store currency is USD — total_price is native USD, converted to EUR below.
   const grossRevenue = orders
     .filter(o => o.cancelled_at === null)
     .reduce((sum, o) => sum + parseFloat(o.total_price), 0);
@@ -138,9 +139,13 @@ export async function calculateDayTotals(dateStr: string): Promise<DayShopifyDat
       .reduce((s, t) => s + parseFloat(t.amount), 0);
   }, 0);
 
+  // Ad Spend (col H) is always EUR (Google Ads account currency), so convert
+  // Shopify's native USD to EUR here to keep ROAS/profit formulas consistent.
+  const rate = await getUsdToEurRate();
+
   return {
-    refunds:       refundTotal,
-    usdNetRevenue: grossRevenue,
+    refunds:         refundTotal * rate,
+    grossRevenueEur: grossRevenue * rate,
   };
 }
 

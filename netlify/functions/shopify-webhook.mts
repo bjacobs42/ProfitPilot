@@ -40,6 +40,14 @@ async function processEvent(topic: string, payload: Record<string, unknown>): Pr
 
   console.log(`[webhook] ${topic} → recalculating ${dateStr}`);
 
+  // Kick off the Shopify fetch immediately — it has no dependency on the
+  // Sheets lookup below, so let them run concurrently instead of serially.
+  // Attach a no-op handler so an early return below (before we await it)
+  // can't turn a rejection into an unhandled rejection; the real error still
+  // surfaces at `await totalsPromise`.
+  const totalsPromise = calculateDayTotals(dateStr);
+  totalsPromise.catch(() => {});
+
   // Find the spreadsheet for this year
   const sheetName = spreadsheetName(year);
   const spreadsheetId = await findSpreadsheetId(sheetName);
@@ -57,8 +65,7 @@ async function processEvent(topic: string, payload: Record<string, unknown>): Pr
     allSheets = await listSheets(sheets, spreadsheetId);
   }
 
-  // Recalculate the full day from Shopify
-  const totals = await calculateDayTotals(dateStr);
+  const totals = await totalsPromise;
   console.log(`[webhook] ${dateStr} totals:`, totals);
 
   await writeDayTotals(sheets, spreadsheetId, tabName, day, totals);

@@ -44,24 +44,23 @@ Row layout (CSV reference: `BJ _ Profit Sheet 2026 - Juni.csv`):
 |-----|-------|------------|
 | A | Day name (Monday…) | `populateMonthDates` on tab creation |
 | B | Date (DD-MM-YYYY) | `populateMonthDates` on tab creation |
-| C | Gross Revenue | **manual** |
-| D | Refunds | Shopify sync |
+| C | Gross Revenue | Shopify sync (EUR, converted from native USD via live FX rate) |
+| D | Refunds | Shopify sync (EUR, converted from native USD via live FX rate) |
 | E | % Refund | formula |
-| F | USD Net Revenue | Shopify sync (store currency is USD — no conversion) |
-| G | Net Revenue | **manual** |
-| H | Cost of Goods | formula |
-| I | Ad Spend | Google Ads sync |
-| J | Guy Fee | **manual** |
-| K | Transactions | **manual** |
-| L | Team Costs | **manual** |
-| M | Operations | formula/manual |
-| N | Gross Profit | formula |
-| O | Net Profit | formula |
-| P | ROAS | formula |
-| Q | Profit % | formula |
-| R | COG % | formula |
-| S | B.E ROAS | formula |
-| T | Comments | **manual** |
+| F | Net Revenue | formula (user-managed: Gross − Refund, i.e. `C - D`) |
+| G | Cost of Goods | formula |
+| H | Ad Spend | Google Ads sync |
+| I | Guy Fee | **manual** |
+| J | Transactions | **manual** |
+| K | Team Costs | **manual** |
+| L | Operations | formula/manual |
+| M | Gross Profit | formula |
+| N | Net Profit | formula |
+| O | ROAS | formula |
+| P | Profit % | formula |
+| Q | COG % | formula |
+| R | B.E ROAS | formula |
+| S | Comments | **manual** |
 
 Row index: `dayOfMonth + 1` (header = row 1, day 1 = row 2).
 Totals row: `daysInMonth + 2`.
@@ -79,9 +78,9 @@ Spreadsheet name: `"${SPREADSHEET_NAME_PREFIX} ${year}"` (env default: `"BJ Prof
 - `dayBoundsAmsterdam(dateStr)` → `{start, end}` ISO strings with correct DST offset — used for Shopify API filters
 
 ### `src/sheets.ts`
-- `readDayValues(sheets, id, tab, day)` → `{refunds, usdNetRevenue}` via `UNFORMATTED_VALUE`
-- `writeDayTotals(sheets, id, tab, day, totals, adSpend?)` → writes D, F, optionally I
-- `writeAdSpend(sheets, id, tab, day, adSpend)` → writes only column I
+- `readDayValues(sheets, id, tab, day)` → `{grossRevenueEur, refunds}` via `UNFORMATTED_VALUE`
+- `writeDayTotals(sheets, id, tab, day, totals, adSpend?)` → writes C, D, optionally H
+- `writeAdSpend(sheets, id, tab, day, adSpend)` → writes only column H
 - `adjustMonthRows(sheets, id, tab, month, year)` → adds/removes rows to match month length; detects current row count by scanning col B for `DD-MM-YYYY` pattern
 - `createMonthTab(sheets, id, tab, year, month, allSheets)` → duplicates Template, adjusts rows, populates dates
 - `populateMonthDates(sheets, id, tab, year, month)` → writes A1, A2:A{N}, B2:B{N}, B{totalsRow}
@@ -89,10 +88,13 @@ Spreadsheet name: `"${SPREADSHEET_NAME_PREFIX} ${year}"` (env default: `"BJ Prof
 - Auth: `GOOGLE_CLIENT_EMAIL` + `GOOGLE_PRIVATE_KEY` (service account, `\n` escaped in env)
 
 ### `src/shopify.ts`
-- `calculateDayTotals(dateStr)` → `{refunds, usdNetRevenue}` — fetches orders + refunds in parallel
+- `calculateDayTotals(dateStr)` → `{refunds, grossRevenueEur}` — fetches orders + refunds in parallel, both in native USD, then converts to EUR via `getUsdToEurRate()` (`src/currency.ts`) before returning — Shopify's store currency is USD, but Ad Spend (Google Ads) is EUR, so everything is normalized to EUR to keep ROAS/profit formulas consistent. Net Revenue (col F) is a user-managed sheet formula (Gross − Refund), not written by this code.
 - `verifyWebhookSignature(rawBody, sig)` → HMAC-SHA256 with `SHOPIFY_WEBHOOK_SECRET`
 - `shopifyGet` has retry logic: backs off using `Retry-After` header on 429, up to 3 attempts
 - API version: `2024-10`
+
+### `src/currency.ts`
+- `getUsdToEurRate()` → live daily USD→EUR rate from the free, keyless Frankfurter API (`api.frankfurter.dev`, ECB-backed), cached per UTC calendar day at module scope — intentionally not a hardcoded rate (a stale hardcoded `EUR_USD_RATE` previously caused a real revenue-inflation bug)
 
 ### `src/googleads.ts`
 - `getAdSpendForDate(dateStr)` → EUR spend as a number
@@ -158,7 +160,7 @@ curl -X POST http://localhost:8888/.netlify/functions/ads-sync
 
 ## Design decisions worth knowing
 
-- **Only D, F, I are ever written automatically** — all other columns are manual or formula-driven. Never add writes to other columns without explicit instruction.
+- **Only C, D, H are ever written automatically** — all other columns are manual or formula-driven. Net Revenue (F) is a user-managed formula (Gross − Refund), not written by the sync. Never add writes to other columns without explicit instruction.
 - **Recalculation strategy** — never increment; always fetch the full day from Shopify and overwrite.
 - **Rate limits** — manual sync processes days sequentially (not parallel) to stay within Shopify's 2 req/s. Reconciliation uses `Promise.allSettled` per month (parallel days) which is fine for the smaller daily window.
 - **`writeDayTotals` vs `writeAdSpend`** — keep these separate so Shopify and Ads syncs never overwrite each other's columns.

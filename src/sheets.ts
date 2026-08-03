@@ -15,28 +15,27 @@ const MONTH_NAMES_FULL = [
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 // Column indices (1-based, matching the CSV layout)
-// A=1 B=2 C=3 D=4 E=5 F=6 G=7 H=8 I=9 J=10 K=11 ...
+// A=1 B=2 C=3 D=4 E=5 F=6 G=7 H=8 I=9 J=10 K=11 L=12 M=13 N=14 O=15 P=16 Q=17 R=18 S=19
 export const COL = {
   DAY_NAME:    "A",
   DATE:        "B",
-  GROSS_REV:   "C", // write: Shopify gross revenue (EUR)
-  REFUNDS:     "D", // write: Shopify refunds (USD)
+  GROSS_REV:   "C", // write: Shopify gross revenue (EUR, converted from native USD)
+  REFUNDS:     "D", // write: Shopify refunds (EUR, converted from native USD)
   PCT_REFUND:  "E", // formula — never write
-  USD_NET_REV: "F", // write: Shopify net revenue (USD)
-  NET_REV:     "G", // write: Shopify net revenue (EUR)
-  COG:         "H", // formula — never write
-  AD_SPEND:    "I", // write: Google Ads spend (EUR)
-  GUY_FEE:     "J", // manual — never write
-  TRANSACTIONS:"K", // write: Shopify order count
-  TEAM_COSTS:  "L", // manual — never write
-  OPERATIONS:  "M", // formula/manual — never write
-  GROSS_PROFIT:"N", // formula — never write
-  NET_PROFIT:  "O", // formula — never write
-  ROAS:        "P", // formula — never write
-  PROFIT_PCT:  "Q", // formula — never write
-  COG_PCT:     "R", // formula — never write
-  BE_ROAS:     "S", // formula — never write
-  COMMENTS:    "T", // manual — never write
+  NET_REV:     "F", // formula (user-managed: Gross − Refund) — never write
+  COG:         "G", // formula — never write
+  AD_SPEND:    "H", // write: Google Ads spend (EUR)
+  GUY_FEE:     "I", // manual — never write
+  TRANSACTIONS:"J", // write: Shopify order count
+  TEAM_COSTS:  "K", // manual — never write
+  OPERATIONS:  "L", // formula/manual — never write
+  GROSS_PROFIT:"M", // formula — never write
+  NET_PROFIT:  "N", // formula — never write
+  ROAS:        "O", // formula — never write
+  PROFIT_PCT:  "P", // formula — never write
+  COG_PCT:     "Q", // formula — never write
+  BE_ROAS:     "R", // formula — never write
+  COMMENTS:    "S", // manual — never write
 } as const;
 
 // Row 2 = day 1, row 3 = day 2, etc.
@@ -53,7 +52,7 @@ export function spreadsheetName(year: number): string {
   return `${prefix} ${year}`;
 }
 
-function getAuth() {
+function buildAuth() {
   const clientEmail = process.env.GOOGLE_CLIENT_EMAIL;
   const privateKey  = process.env.GOOGLE_PRIVATE_KEY;
   if (!clientEmail) throw new Error("GOOGLE_CLIENT_EMAIL is not set");
@@ -68,14 +67,26 @@ function getAuth() {
   });
 }
 
-export async function getSheetsClient(): Promise<sheets_v4.Sheets> {
-  const auth = getAuth();
-  return google.sheets({ version: "v4", auth });
+// Cached across calls (and across warm invocations of the same function
+// container) so a single invocation doesn't authenticate with Google twice
+// (once for Sheets, once for Drive) — GoogleAuth/JWT clients handle their
+// own token refresh internally, so reuse is safe.
+let cachedAuth: ReturnType<typeof buildAuth> | undefined;
+function getAuth() {
+  if (!cachedAuth) cachedAuth = buildAuth();
+  return cachedAuth;
 }
 
+let cachedSheets: sheets_v4.Sheets | undefined;
+export async function getSheetsClient(): Promise<sheets_v4.Sheets> {
+  if (!cachedSheets) cachedSheets = google.sheets({ version: "v4", auth: getAuth() });
+  return cachedSheets;
+}
+
+let cachedDrive: ReturnType<typeof google.drive> | undefined;
 export async function getDriveClient() {
-  const auth = getAuth();
-  return google.drive({ version: "v3", auth });
+  if (!cachedDrive) cachedDrive = google.drive({ version: "v3", auth: getAuth() });
+  return cachedDrive;
 }
 
 // Find a spreadsheet by name via Drive search
@@ -95,8 +106,8 @@ export async function listSheets(sheets: sheets_v4.Sheets, spreadsheetId: string
 }
 
 export interface DayTotals {
-  refunds: number;        // USD — col D
-  usdNetRevenue: number;  // USD — col F
+  refunds: number;          // EUR — col D
+  grossRevenueEur: number;  // EUR — col C
 }
 
 // Read the automated columns for drift detection during reconciliation.
@@ -107,8 +118,8 @@ export async function readDayValues(
   dayOfMonth: number,
 ): Promise<DayTotals> {
   const row = dayToRow(dayOfMonth);
-  // Read D:F (Refunds, %Refund formula, USD Net Revenue)
-  const range = `'${tabName}'!${COL.REFUNDS}${row}:${COL.USD_NET_REV}${row}`;
+  // Read C:D (Gross Revenue, Refunds)
+  const range = `'${tabName}'!${COL.GROSS_REV}${row}:${COL.REFUNDS}${row}`;
   const res = await sheets.spreadsheets.values.get({
     spreadsheetId,
     range,
@@ -116,14 +127,14 @@ export async function readDayValues(
   });
   const [r] = res.data.values ?? [[]];
   const num = (v: unknown) => Number(v) || 0;
-  // D=0  E=1 (formula, skip)  F=2
+  // C=0  D=1
   return {
-    refunds:       num(r?.[0]),
-    usdNetRevenue: num(r?.[2]),
+    grossRevenueEur: num(r?.[0]),
+    refunds:         num(r?.[1]),
   };
 }
 
-// Write only the three automated columns — everything else the user fills in manually.
+// Write only the automated columns — everything else the user fills in manually or via formula.
 export async function writeDayTotals(
   sheets: sheets_v4.Sheets,
   spreadsheetId: string,
@@ -139,8 +150,8 @@ export async function writeDayTotals(
   const push = (col: string, value: number) =>
     data.push({ range: `'${tabName}'!${col}${row}`, values: [[value]] });
 
-  push(COL.REFUNDS,     r2(totals.refunds));
-  push(COL.USD_NET_REV, r2(totals.usdNetRevenue));
+  push(COL.GROSS_REV, r2(totals.grossRevenueEur));
+  push(COL.REFUNDS,   r2(totals.refunds));
 
   if (adSpend !== undefined) {
     push(COL.AD_SPEND, r2(adSpend));
@@ -172,7 +183,7 @@ export async function writeAdSpend(
 }
 
 // Totals-row columns that hold a =SUM(X2:X{lastDataRow}) formula in Template.
-const TOTALS_SUM_COLUMNS = ["C", "D", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O"];
+const TOTALS_SUM_COLUMNS = ["C", "D", "F", "G", "H", "I", "J", "K", "L", "M", "N"];
 
 // Adjust the number of data rows in a newly duplicated month tab to match
 // daysInMonth. Detects current row count by scanning column B for date values,
@@ -241,7 +252,7 @@ export async function adjustMonthRows(
       },
     });
     // inheritFromBefore only copies formatting, not the per-row formulas
-    // (C, E, G, H, J, K, N, O, P, Q, R, S). Copy them down from the last
+    // (E, G, I, J, M, N, O, P, Q, R). Copy them down from the last
     // existing data row so new rows (e.g. day 31 in a 31-day month) actually
     // compute instead of sitting blank.
     requests.push({
@@ -251,14 +262,14 @@ export async function adjustMonthRows(
           startRowIndex: currentDataRows,
           endRowIndex:   currentDataRows + 1,
           startColumnIndex: 0,
-          endColumnIndex: 20, // A:T
+          endColumnIndex: 19, // A:S
         },
         destination: {
           sheetId,
           startRowIndex: currentDataRows + 1,
           endRowIndex:   currentDataRows + 1 + diff,
           startColumnIndex: 0,
-          endColumnIndex: 20,
+          endColumnIndex: 19, // A:S
         },
         pasteType: "PASTE_FORMULA",
       },

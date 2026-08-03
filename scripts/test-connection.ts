@@ -49,8 +49,8 @@ async function main() {
 
   // 4. Write canary values, read them back, then restore
   const canary = {
-    refunds:       11.11,
-    usdNetRevenue: 10888.91,
+    refunds:         11.11,
+    grossRevenueEur: 10888.91,
   };
 
   await writeDayTotals(sheets, spreadsheetId, tab, day, canary);
@@ -58,7 +58,7 @@ async function main() {
   console.log(`✓  Wrote canary, read back:`, readBack);
 
   type Field = keyof typeof canary;
-  const fields: Field[] = ["refunds", "usdNetRevenue"];
+  const fields: Field[] = ["refunds", "grossRevenueEur"];
   const mismatches = fields.filter(f => Math.abs(readBack[f] - canary[f]) > 0.01);
 
   if (mismatches.length > 0) {
