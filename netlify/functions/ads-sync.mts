@@ -10,9 +10,9 @@ import {
   monthTabName,
 } from "../../src/sheets.js";
 
-// 23:00 UTC = 01:00 Amsterdam (summer/CEST) / 00:00 Amsterdam (winter/CET)
+// 04:00 UTC = 06:00 Amsterdam (summer/CEST) / 05:00 Amsterdam (winter/CET)
 export const config: Config = {
-  schedule: "0 23 * * *",
+  schedule: "0 4 * * *",
 };
 
 export default async function handler(): Promise<void> {

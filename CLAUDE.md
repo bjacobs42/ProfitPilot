@@ -21,8 +21,8 @@ src/
 
 netlify/functions/
   shopify-webhook.mts   — POST /api/shopify-webhook  (real-time Shopify events)
-  scheduled-sync.mts    — Daily 04:00 UTC (06:00 AMS) Shopify reconciliation
-  ads-sync.mts          — Daily 23:00 UTC (01:00 AMS) Google Ads spend sync
+  scheduled-sync-background.mts — Daily 04:00 UTC (06:00 AMS) Shopify reconciliation
+  ads-sync.mts          — Daily 04:00 UTC (06:00 AMS) Google Ads spend sync
   manual-sync.mts       — POST /api/manual-sync  (date-range backfill API)
 
 public/
@@ -108,8 +108,13 @@ Spreadsheet name: `"${SPREADSHEET_NAME_PREFIX} ${year}"` (env default: `"BJ Prof
 
 | Function | Cron | UTC | Amsterdam |
 |----------|------|-----|-----------|
-| `scheduled-sync.mts` | `0 4 * * *` | 04:00 | 06:00 (summer) |
-| `ads-sync.mts` | `0 23 * * *` | 23:00 | 01:00 (summer) |
+| `scheduled-sync-background.mts` | `0 4 * * *` | 04:00 | 06:00 (summer) |
+| `ads-sync.mts` | `0 4 * * *` | 04:00 | 06:00 (summer) |
+
+`scheduled-sync-background.mts` is a Netlify **background function** (`-background` suffix) —
+it gets up to 15 minutes of execution instead of the 26s synchronous cap. This is required
+because Shopify calls are rate-limited to ~1.8 req/s (see `src/shopify.ts`), and a full
+previous-month reconcile can be 60+ calls, which would otherwise exceed the synchronous timeout.
 
 ---
 
@@ -119,7 +124,7 @@ Spreadsheet name: `"${SPREADSHEET_NAME_PREFIX} ${year}"` (env default: `"BJ Prof
 |----------|---------|-------|
 | `GOOGLE_CLIENT_EMAIL` | sheets.ts | Service account email |
 | `GOOGLE_PRIVATE_KEY` | sheets.ts | Full RSA key; Netlify stores `\n` literally, code replaces them |
-| `GOOGLE_DRIVE_FOLDER_ID` | scheduled-sync.mts | New year spreadsheets created here |
+| `GOOGLE_DRIVE_FOLDER_ID` | scheduled-sync-background.mts | New year spreadsheets created here |
 | `SPREADSHEET_NAME_PREFIX` | sheets.ts | Default: `"BJ Profit Sheet"` |
 | `SHOPIFY_STORE_DOMAIN` | shopify.ts | e.g. `store.myshopify.com` |
 | `SHOPIFY_ACCESS_TOKEN` | shopify.ts | `shpat_...` |
@@ -152,7 +157,7 @@ npx tsc --noEmit         # Type check
 
 Trigger scheduled functions manually while `netlify dev` is running:
 ```bash
-curl -X POST http://localhost:8888/.netlify/functions/scheduled-sync
+curl -X POST http://localhost:8888/.netlify/functions/scheduled-sync-background
 curl -X POST http://localhost:8888/.netlify/functions/ads-sync
 ```
 
@@ -162,7 +167,7 @@ curl -X POST http://localhost:8888/.netlify/functions/ads-sync
 
 - **Only C, D, H are ever written automatically** — all other columns are manual or formula-driven. Net Revenue (F) is a user-managed formula (Gross − Refund), not written by the sync. Never add writes to other columns without explicit instruction.
 - **Recalculation strategy** — never increment; always fetch the full day from Shopify and overwrite.
-- **Rate limits** — manual sync processes days sequentially (not parallel) to stay within Shopify's 2 req/s. Reconciliation uses `Promise.allSettled` per month (parallel days) which is fine for the smaller daily window.
+- **Rate limits** — Shopify allows ~2 req/s per store. Every `shopifyGet` call is serialized through a module-level rate limiter in `src/shopify.ts` (~1.8 req/s, small headroom under the cap), so callers don't need to manage concurrency themselves — this is what protects `scheduled-sync-background.mts`'s `Promise.allSettled` per-month reconcile (up to 31 days × 2 calls concurrently) from 429s. A large reconcile can therefore take 30s+ wall clock, which is why that function is a Netlify **background function** rather than synchronous (see "Scheduled functions" above). Manual sync still processes days sequentially for simplicity, but no longer relies on that alone for rate-limit safety.
 - **`writeDayTotals` vs `writeAdSpend`** — keep these separate so Shopify and Ads syncs never overwrite each other's columns.
 - **Number format** — read with `UNFORMATTED_VALUE` (returns raw numbers, not `"€ 0,00"`). Write JavaScript numbers with `valueInputOption: "RAW"` — the sheet's locale formatting applies automatically.
 - **Template tab** — month tabs are created by duplicating a hidden `"Template"` sheet. `adjustMonthRows` then deletes/inserts rows to match the month's actual day count, using the previous row as a formatting template.

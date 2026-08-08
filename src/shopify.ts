@@ -18,7 +18,27 @@ function shopifyHeaders(): Record<string, string> {
   return { "X-Shopify-Access-Token": token, "Content-Type": "application/json" };
 }
 
+// Shopify caps REST admin API calls at 2/sec per store. Reconciliation can fire
+// many days concurrently (Promise.allSettled over a whole month), so every
+// outbound call is serialized through this limiter regardless of caller
+// concurrency — the per-call Retry-After backoff below isn't enough to absorb
+// a 60+ call burst on its own.
+let rateLimitChain: Promise<void> = Promise.resolve();
+let lastShopifyCallAt = 0;
+const MIN_SHOPIFY_CALL_INTERVAL_MS = 550; // ~1.8 req/s, headroom under the 2 req/s cap
+
+function waitForShopifyRateLimitSlot(): Promise<void> {
+  const slot = rateLimitChain.then(async () => {
+    const wait = Math.max(0, lastShopifyCallAt + MIN_SHOPIFY_CALL_INTERVAL_MS - Date.now());
+    if (wait > 0) await new Promise(r => setTimeout(r, wait));
+    lastShopifyCallAt = Date.now();
+  });
+  rateLimitChain = slot;
+  return slot;
+}
+
 async function shopifyGet(path: string, params: Record<string, string> = {}, attempt = 0): Promise<unknown> {
+  await waitForShopifyRateLimitSlot();
   const url = new URL(`${shopifyBase()}${path}`);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
   const res = await fetch(url.toString(), { headers: shopifyHeaders() });
