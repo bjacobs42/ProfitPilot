@@ -10,16 +10,34 @@ import {
   monthTabName,
 } from "../../src/sheets.js";
 
-// 04:00 UTC = 06:00 Amsterdam (summer/CEST) / 05:00 Amsterdam (winter/CET)
+// Runs twice a day, 12 hours apart:
+//   02:00 UTC = 03:00 Amsterdam (winter/CET) / 04:00 Amsterdam (summer/CEST) — "end of day" run for YESTERDAY,
+//     with a few hours of buffer past midnight for Google Ads to finalize its reporting data
+//   14:00 UTC = 15:00 Amsterdam (winter/CET) / 16:00 Amsterdam (summer/CEST) — intraday run for TODAY
 export const config: Config = {
-  schedule: "0 4 * * *",
+  schedule: "0 2,14 * * *",
 };
 
+// The 02:00 UTC and 14:00 UTC firings share one handler, so use the Amsterdam
+// local hour at invocation time to tell which of the two runs this is —
+// mornings target yesterday (end-of-day reconcile), afternoons target today.
+function isMorningRunAmsterdam(): boolean {
+  const hour = Number(
+    new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Europe/Amsterdam",
+      hour: "2-digit",
+      hourCycle: "h23",
+    }).format(new Date())
+  );
+  return hour < 12;
+}
+
 export default async function handler(): Promise<void> {
-  // Yesterday in Amsterdam local time
-  const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
-  const dateStr = isoToAmsterdamDDMMYYYY(yesterday.toISOString());
-  const { year, month, day } = isoToYMD(yesterday.toISOString());
+  const target = isMorningRunAmsterdam()
+    ? new Date(Date.now() - 24 * 60 * 60 * 1000) // yesterday in Amsterdam local time
+    : new Date(); // today in Amsterdam local time
+  const dateStr = isoToAmsterdamDDMMYYYY(target.toISOString());
+  const { year, month, day } = isoToYMD(target.toISOString());
 
   console.log(`[ads-sync] Syncing ad spend for ${dateStr}`);
 

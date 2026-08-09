@@ -22,7 +22,7 @@ src/
 netlify/functions/
   shopify-webhook.mts   — POST /api/shopify-webhook  (real-time Shopify events)
   scheduled-sync-background.mts — Daily 04:00 UTC (06:00 AMS) Shopify reconciliation
-  ads-sync.mts          — Daily 04:00 UTC (06:00 AMS) Google Ads spend sync
+  ads-sync.mts          — Twice-daily Google Ads spend sync, 02:00 & 14:00 UTC (~03:00 & ~15:00 AMS)
   manual-sync.mts       — POST /api/manual-sync  (date-range backfill API)
 
 public/
@@ -108,8 +108,14 @@ Spreadsheet name: `"${SPREADSHEET_NAME_PREFIX} ${year}"` (env default: `"BJ Prof
 
 | Function | Cron | UTC | Amsterdam |
 |----------|------|-----|-----------|
-| `scheduled-sync-background.mts` | `0 4 * * *` | 04:00 | 06:00 (summer) |
-| `ads-sync.mts` | `0 4 * * *` | 04:00 | 06:00 (summer) |
+| `scheduled-sync-background.mts` | `0 4 * * *` | 04:00 | 05:00 (winter) / 06:00 (summer) |
+| `ads-sync.mts` | `0 2,14 * * *` | 02:00, 14:00 | 03:00 & 15:00 (winter) / 04:00 & 16:00 (summer) |
+
+`ads-sync.mts` runs twice: the 02:00 UTC firing is an "end of day" reconcile for **yesterday**
+(Amsterdam), giving Google Ads a few extra hours past midnight to finalize its reporting data;
+the 14:00 UTC firing is an intraday update for **today** (Amsterdam). Both invocations share one
+handler, which picks the target date by checking whether the Amsterdam local hour at invocation
+time is before or after noon — see `isMorningRunAmsterdam()` in `ads-sync.mts`.
 
 `scheduled-sync-background.mts` is a Netlify **background function** (`-background` suffix) —
 it gets up to 15 minutes of execution instead of the 26s synchronous cap. This is required
