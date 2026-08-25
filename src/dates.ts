@@ -24,14 +24,19 @@ export function dayBoundsAmsterdam(dateStr: string): { start: string; end: strin
   const [dd, mm, yyyy] = dateStr.split("-");
   // Use Intl to get the actual UTC offset for this date in Amsterdam
   const probe = new Date(`${yyyy}-${mm}-${dd}T12:00:00Z`);
-  const offsetMinutes = -probe.getTimezoneOffset(); // not reliable in Node; use Intl below
-  // Compute offset via Intl formatter
   const utcStr = new Intl.DateTimeFormat("en-US", {
     timeZone: "Europe/Amsterdam",
     timeZoneName: "shortOffset",
   }).format(probe);
-  const match = utcStr.match(/GMT([+-]\d+(?::\d+)?)/);
-  const offset = match ? match[1].padEnd(6, ":00") : "+02:00";
+  const match = utcStr.match(/GMT([+-])(\d+)(?::(\d+))?/);
+  // Amsterdam's offset is a single digit for most of the year (+1 or +2), so it
+  // must be zero-padded explicitly — naively padding the raw string (e.g. via
+  // padEnd) produces a malformed offset like "+2:00:" that gets silently
+  // mis-parsed as UTC, shifting the whole day window ~2 hours later and
+  // reshuffling orders across the midnight boundary.
+  const offset = match
+    ? `${match[1]}${match[2].padStart(2, "0")}:${(match[3] ?? "00").padStart(2, "0")}`
+    : "+02:00";
   return {
     start: `${yyyy}-${mm}-${dd}T00:00:00${offset}`,
     end:   `${yyyy}-${mm}-${dd}T23:59:59${offset}`,
