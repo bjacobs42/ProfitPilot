@@ -242,3 +242,17 @@ test("a hanging Shopify or exchange rate connection ends in an error, not an end
   }
   assert.deepEqual(google.writes, []);
 });
+
+test("manual sync: a blank password works in the local app only", async t => {
+  const call = (secret?: string) => (manualSync as any)({ httpMethod: "POST", body: JSON.stringify({ secret, startDate: "invalid", endDate: "invalid" }) });
+  t.after(() => { delete process.env.NETLIFY_DEV; });
+  process.env.MANUAL_SYNC_SECRET = "";
+  process.env.NETLIFY_DEV = "true";
+  assert.equal((await call("")).statusCode, 400); // past the password, stopped by the date
+  assert.equal((await call("x")).statusCode, 401);
+  process.env.MANUAL_SYNC_SECRET = "configured";
+  assert.equal((await call("")).statusCode, 401);
+  process.env.MANUAL_SYNC_SECRET = "";
+  delete process.env.NETLIFY_DEV;
+  assert.equal((await call("")).statusCode, 503);
+});

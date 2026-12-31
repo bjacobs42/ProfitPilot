@@ -139,7 +139,7 @@ it gets up to 15 minutes of execution instead of the synchronous cap.
 | `SHOPIFY_STORE_DOMAIN` | shopify.ts | e.g. `store.myshopify.com` |
 | `SHOPIFY_ACCESS_TOKEN` | shopify.ts | `shpat_...` |
 | `SHOPIFY_WEBHOOK_SECRET` | shopify.ts | Same secret for all webhook topics |
-| `MANUAL_SYNC_SECRET` | manual-sync.mts | Required — manual sync refuses to run when blank |
+| `MANUAL_SYNC_SECRET` | manual-sync.mts | Required online — manual sync refuses to run when blank; may be blank under `netlify dev` |
 | `GOOGLE_ADS_DEVELOPER_TOKEN` | googleads.ts | From Ads Manager → Tools → API Centre |
 | `GOOGLE_ADS_CUSTOMER_ID` | googleads.ts | 10-digit sub-account ID, hyphens stripped internally |
 | `GOOGLE_ADS_LOGIN_CUSTOMER_ID` | googleads.ts | Required — MCC manager account ID |

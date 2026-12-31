@@ -25,13 +25,14 @@ export const handler: Handler = async (event: HandlerEvent) => {
 
   const { secret, startDate, endDate } = body;
 
-  // Without a password anyone who finds this address could rewrite the sheet.
-  const expected = process.env.MANUAL_SYNC_SECRET;
-  if (!expected?.trim()) {
+  // Without a password anyone who finds this address could rewrite the sheet, so
+  // a blank one is only accepted by the local app (`netlify dev` sets NETLIFY_DEV).
+  const expected = process.env.MANUAL_SYNC_SECRET?.trim() ? process.env.MANUAL_SYNC_SECRET : "";
+  if (!expected && process.env.NETLIFY_DEV !== "true") {
     console.error("[manual-sync] Refused: MANUAL_SYNC_SECRET is not set");
     return { statusCode: 503, headers: JSON_HEADERS, body: JSON.stringify({ error: "Manual sync is disabled: no password is configured." }) };
   }
-  if (secret !== expected) {
+  if ((secret ?? "") !== expected) {
     return { statusCode: 401, headers: JSON_HEADERS, body: JSON.stringify({ error: "Unauthorized" }) };
   }
 
