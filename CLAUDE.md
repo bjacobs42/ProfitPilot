@@ -19,12 +19,15 @@ src/
   sync.ts           — compares fresh totals with the sheet and writes only differences; nightly + ads runs
   year.ts           — creates next year's spreadsheet (Template tab only)
   retry.ts          — retry helper
+  http.ts           — time limits for outside requests
+  events.ts         — which days a Shopify event affects; hand-over to the background function
   sheets.ts         — Google Sheets + Drive client (read, write, tab management)
   shopify.ts        — Shopify REST API client + HMAC verification
   googleads.ts      — Google Ads REST API client (OAuth2, GAQL query)
 
 netlify/functions/
-  shopify-webhook.mts   — POST /api/shopify-webhook  (real-time Shopify events)
+  shopify-webhook.mts   — POST /api/shopify-webhook  (checks signature, hands over, answers at once)
+  shopify-event-background.mts — recalculates the affected days (signed requests from shopify-webhook only)
   scheduled-sync-background.mts — Daily 04:00 UTC (06:00 AMS) Shopify reconciliation
   ads-sync.mts          — Twice-daily Google Ads spend sync, 02:00 & 14:00 UTC (~03:00 & ~15:00 AMS)
   manual-sync.mts       — POST /api/manual-sync  (date-range backfill API)
@@ -177,7 +180,8 @@ curl -X POST http://localhost:8888/.netlify/functions/ads-sync
 - **Only C, D, H are ever written automatically** — all other columns are manual or formula-driven. Net Revenue (F) is a user-managed formula (Gross − Refund), not written by the sync. Never add writes to other columns without explicit instruction.
 - **Recalculation strategy** — never increment; always fetch the full day from Shopify and overwrite.
 - **Rate limits** — Shopify allows ~2 req/s per store; every call goes through the module-level limiter in `src/shopify.ts`.
-- **Webhooks** — failures return 500 so Shopify resends; recalculating and overwriting whole days makes duplicates harmless.
+- **Webhooks** — Shopify only waits 5 seconds, so `shopify-webhook` passes the affected dates (never order data) to `shopify-event-background`. If that hand-over fails it returns 500 and Shopify resends. Later failures are retried by the background job itself, then by Netlify, then by the nightly run. Whole days are recalculated, so duplicates are harmless.
+- **Time limits** — every outside request has one: use `fetchText` / `withTimeout` from `src/http.ts`. Sheets and Drive calls get theirs in `TimedGoogleAuth`; the Google library's own `timeout` option does not stop a connection that never answers.
 - **Row check** — a row is only written if its date in column B is the expected day and year.
 - **Number format** — read with `UNFORMATTED_VALUE` (returns raw numbers, not `"€ 0,00"`). Write JavaScript numbers with `valueInputOption: "RAW"` — the sheet's locale formatting applies automatically.
 - **Template tab** — month tabs are created by duplicating a hidden `"Template"` sheet. `adjustMonthRows` then deletes/inserts rows to match the month's actual day count, using the previous row as a formatting template.

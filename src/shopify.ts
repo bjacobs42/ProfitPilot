@@ -1,9 +1,11 @@
 import { createHmac } from "crypto";
 import { isoToAmsterdamDDMMYYYY, dayBoundsAmsterdam, dayNumber } from "./dates.js";
 import { getUsdToEurRates } from "./currency.js";
+import { fetchText, type TextResponse } from "./http.js";
 import { sleep, withRetry } from "./retry.js";
 
 const SHOPIFY_API_VERSION = "2024-10";
+const SHOPIFY_TIMEOUT_MS = 20_000; // a full page of 250 orders has taken up to 9s
 
 function shopifyBase(): string {
   const domain = process.env.SHOPIFY_STORE_DOMAIN;
@@ -33,10 +35,10 @@ function waitForShopifyRateLimitSlot(): Promise<void> {
   return slot;
 }
 
-async function shopifyFetch(url: string, attempt = 0): Promise<Response> {
+async function shopifyFetch(url: string, attempt = 0): Promise<TextResponse> {
   const res = await withRetry(async () => {
     await waitForShopifyRateLimitSlot();
-    const r = await fetch(url, { headers: shopifyHeaders() });
+    const r = await fetchText(url, { headers: shopifyHeaders() }, SHOPIFY_TIMEOUT_MS);
     if (r.status >= 500) throw new Error(`Shopify request failed: ${r.status}`);
     return r;
   });
@@ -45,7 +47,7 @@ async function shopifyFetch(url: string, attempt = 0): Promise<Response> {
     await sleep(parseFloat(res.headers.get("Retry-After") ?? "1") * 1000);
     return shopifyFetch(url, attempt + 1);
   }
-  if (!res.ok) throw new Error(`Shopify request failed: ${res.status} ${await res.text()}`);
+  if (!res.ok) throw new Error(`Shopify request failed: ${res.status} ${res.body}`);
   return res;
 }
 
@@ -94,7 +96,7 @@ async function fetchAllOrders(params: Record<string, string>): Promise<ShopifyOr
   let url: string | undefined = first.toString();
   while (url) {
     const res = await shopifyFetch(url);
-    orders.push(...(await res.json() as { orders: ShopifyOrder[] }).orders);
+    orders.push(...(JSON.parse(res.body) as { orders: ShopifyOrder[] }).orders);
     url = /<([^>]+)>;\s*rel="next"/.exec(res.headers.get("link") ?? "")?.[1];
   }
   return orders;
@@ -202,8 +204,11 @@ export async function calculateDays(dateStrs: string[]): Promise<Map<string, Day
 
 // Verify Shopify webhook HMAC signature
 export function verifyWebhookSignature(rawBody: string, signature: string): boolean {
+  return signBody(rawBody) === signature;
+}
+
+export function signBody(rawBody: string): string {
   const secret = process.env.SHOPIFY_WEBHOOK_SECRET;
   if (!secret) throw new Error("SHOPIFY_WEBHOOK_SECRET is not set");
-  const computed = createHmac("sha256", secret).update(rawBody, "utf8").digest("base64");
-  return computed === signature;
+  return createHmac("sha256", secret).update(rawBody, "utf8").digest("base64");
 }

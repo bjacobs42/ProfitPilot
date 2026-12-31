@@ -1,8 +1,11 @@
 import { google } from "googleapis";
 import { dayNumber, toIsoDate } from "./dates.js";
+import { fetchText, withTimeout } from "./http.js";
 import { sleep } from "./retry.js";
 
 const ADS_API_VERSION = "v24";
+// Three attempts have to fit in the 30 seconds of a scheduled function.
+const ADS_ATTEMPT_TIMEOUT_MS = 6000;
 
 async function getAccessToken(): Promise<string> {
   const auth = new google.auth.GoogleAuth({
@@ -30,7 +33,7 @@ async function fetchAdRows(start: string, end: string): Promise<AdRow[]> {
   if (!developerToken)  throw new Error("GOOGLE_ADS_DEVELOPER_TOKEN is not set");
   if (!loginCustomerId) throw new Error("GOOGLE_ADS_LOGIN_CUSTOMER_ID is not set");
 
-  const res = await fetch(
+  const res = await fetchText(
     `https://googleads.googleapis.com/${ADS_API_VERSION}/customers/${customerId}/googleAds:search`,
     {
       method: "POST",
@@ -47,10 +50,11 @@ async function fetchAdRows(start: string, end: string): Promise<AdRow[]> {
           WHERE segments.date BETWEEN '${toIsoDate(start)}' AND '${toIsoDate(end)}'
         `,
       }),
-    }
+    },
+    ADS_ATTEMPT_TIMEOUT_MS,
   );
-  if (!res.ok) throw new Error(`Google Ads API failed: ${res.status} ${await res.text()}`);
-  return (await res.json() as { results?: AdRow[] }).results ?? [];
+  if (!res.ok) throw new Error(`Google Ads API failed: ${res.status} ${res.body}`);
+  return (JSON.parse(res.body) as { results?: AdRow[] }).results ?? [];
 }
 
 // EUR spend per day. Google returning no row for a day is not the same as
@@ -59,7 +63,7 @@ async function fetchAdRows(start: string, end: string): Promise<AdRow[]> {
 export async function getAdSpendByDate(
   dateStrs: string[],
   fetchRows: typeof fetchAdRows = fetchAdRows,
-  retryDelayMs = 2000,
+  retryDelayMs = 1000,
 ): Promise<Map<string, number>> {
   const sorted = [...dateStrs].sort((a, b) => dayNumber(a) - dayNumber(b));
   const spend = new Map<string, number>();
@@ -70,7 +74,7 @@ export async function getAdSpendByDate(
   let lastError: unknown;
   for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
     try {
-      const rows = await fetchRows(sorted[0], sorted[sorted.length - 1]);
+      const rows = await withTimeout(fetchRows(sorted[0], sorted[sorted.length - 1]), ADS_ATTEMPT_TIMEOUT_MS, "Google Ads");
       answered = true;
       for (const dateStr of sorted) {
         const row = rows.find(r => r.segments?.date === toIsoDate(dateStr));

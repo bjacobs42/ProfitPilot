@@ -1,4 +1,5 @@
 import { addDays, dayNumber, toIsoDate } from "./dates.js";
+import { fetchText } from "./http.js";
 import { withRetry } from "./retry.js";
 
 // The ECB publishes on working days only. The longest normal gap (Easter,
@@ -10,9 +11,9 @@ const MAX_RANGE_DAYS = 90;
 async function fetchRates(start: string, end: string): Promise<Record<string, number>> {
   return withRetry(async () => {
     const url = `https://api.frankfurter.dev/v1/${toIsoDate(start)}..${toIsoDate(end)}?base=USD&symbols=EUR`;
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`FX rate fetch failed: ${res.status} ${await res.text()}`);
-    const data = await res.json() as { rates?: Record<string, { EUR?: number }> };
+    const res = await fetchText(url, {}, 10_000);
+    if (!res.ok) throw new Error(`FX rate fetch failed: ${res.status} ${res.body}`);
+    const data = JSON.parse(res.body) as { rates?: Record<string, { EUR?: number }> };
     const rates: Record<string, number> = {};
     for (const [day, r] of Object.entries(data.rates ?? {})) {
       if (typeof r.EUR === "number" && r.EUR > 0) rates[day] = r.EUR;

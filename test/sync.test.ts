@@ -3,6 +3,7 @@ import { createHmac } from "node:crypto";
 import { beforeEach, test } from "node:test";
 import { order, refund, setup, type FakeGoogle, type FakeNet } from "./fakes.js";
 import { handler as manualSync } from "../netlify/functions/manual-sync.mjs";
+import { handler as background } from "../netlify/functions/shopify-event-background.mjs";
 import { handler as webhook } from "../netlify/functions/shopify-webhook.mjs";
 import { runNightlySync, writeDays } from "../src/sync.js";
 import { ensureYearSpreadsheet } from "../src/year.js";
@@ -13,7 +14,8 @@ beforeEach(t => {
   for (const m of ["log", "error", "warn"] as const) (t as any).mock?.method(console, m, () => {});
 });
 
-const send = (topic: string, payload: object, secret = "test-secret") => {
+// Delivers an event the way Shopify does; the background job stays queued.
+const deliver = (topic: string, payload: object, secret = "test-secret") => {
   const body = JSON.stringify(payload);
   return (webhook as any)({
     httpMethod: "POST", body,
@@ -21,21 +23,32 @@ const send = (topic: string, payload: object, secret = "test-secret") => {
   });
 };
 
-test("no exchange rate: nothing is written and Shopify is asked to resend", async () => {
+const runJobs = async () => {
+  for (const { body, signature } of net.handoffs.splice(0)) {
+    await (background as any)({ httpMethod: "POST", body, headers: { "x-signature": signature } });
+  }
+};
+
+const send = async (topic: string, payload: object) => {
+  const res = await deliver(topic, payload);
+  await runJobs();
+  return res;
+};
+
+test("no exchange rate: nothing is written and the job fails", async () => {
   google.addFile(2026, [["Dec", 12]]);
   net.orders.push(order({ created_at: "2026-12-08T10:00:00Z" }));
   net.fxStatus = 503;
-  const res = await send("orders/create", { created_at: "2026-12-08T10:00:00Z" });
-  assert.equal(res.statusCode, 500);
+  await assert.rejects(send("orders/create", { created_at: "2026-12-08T10:00:00Z" }), /no exchange rate/);
   assert.deepEqual(google.writes, []);
 });
 
-test("webhook: failure returns an error, the resend succeeds, a duplicate changes nothing", async () => {
+test("webhook: a failed hand-over returns an error, the resend succeeds, a duplicate changes nothing", async () => {
   google.addFile(2026, [["Dec", 12]]);
   net.orders.push(order({ created_at: "2026-12-08T10:00:00Z" }));
-  net.shopifyStatus = 403;
+  net.handoffStatus = 500;
   assert.equal((await send("orders/create", { created_at: "2026-12-08T10:00:00Z" })).statusCode, 500);
-  net.shopifyStatus = 200;
+  net.handoffStatus = 202;
   assert.equal((await send("orders/create", { created_at: "2026-12-08T10:00:00Z" })).statusCode, 200);
   assert.equal(google.get(2026, "Dec", "C9"), 90);
   const writes = google.writes.length;
@@ -45,7 +58,7 @@ test("webhook: failure returns an error, the resend succeeds, a duplicate change
 });
 
 test("webhook: a bad signature is refused", async () => {
-  assert.equal((await send("orders/create", { created_at: "2026-12-08T10:00:00Z" }, "wrong")).statusCode, 401);
+  assert.equal((await deliver("orders/create", { created_at: "2026-12-08T10:00:00Z" }, "wrong")).statusCode, 401);
 });
 
 test("cancelling an order clears its sale day and its refund day", async () => {
@@ -174,4 +187,58 @@ test("refunded first, cancelled months later, event lost: the nightly run clears
   await runNightlySync(new Date("2027-05-11T04:00:00Z"));
   assert.equal(google.get(2027, "Jan", "C16"), 0);
   assert.equal(google.get(2027, "Feb", "D11"), 0);
+});
+
+test("webhook answers without doing the work, and passes on dates only", async () => {
+  net.hang.add("test.invalid"); // Shopify's API being slow must not matter here
+  const o = { ...order({ created_at: "2026-12-08T10:00:00Z", refunds: [refund("2026-12-18T10:00:00Z", "10")] }), email: "someone@example.com" };
+  assert.equal((await deliver("orders/updated", o)).statusCode, 200);
+  assert.equal(net.shopifyCalls, 0);
+  assert.deepEqual(net.handoffs.map(h => JSON.parse(h.body)), [{ dates: ["08-12-2026", "18-12-2026"] }]);
+});
+
+test("webhook: a hanging or missing background function returns an error", async () => {
+  net.hang.add("site.invalid");
+  assert.equal((await deliver("orders/create", { created_at: "2026-12-08T10:00:00Z" })).statusCode, 500);
+  net.hang.clear();
+  net.handoffStatus = 404;
+  assert.equal((await deliver("orders/create", { created_at: "2026-12-08T10:00:00Z" })).statusCode, 500);
+});
+
+test("webhook: an event without a date returns an error", async () => {
+  assert.equal((await deliver("orders/create", {})).statusCode, 500);
+  assert.equal(net.handoffs.length, 0);
+});
+
+test("background job: an unsigned or altered request does nothing", async () => {
+  google.addFile(2026, [["Dec", 12]]);
+  await deliver("orders/create", { created_at: "2026-12-08T10:00:00Z" });
+  const [{ signature }] = net.handoffs;
+  for (const s of ["", signature]) {
+    const res = await (background as any)({ httpMethod: "POST", body: JSON.stringify({ dates: ["09-12-2026"] }), headers: { "x-signature": s } });
+    assert.equal(res.statusCode, 401);
+  }
+  assert.equal(net.shopifyCalls, 0);
+});
+
+test("background job: a temporary failure is retried until it works", async () => {
+  google.addFile(2026, [["Dec", 12]]);
+  net.orders.push(order({ created_at: "2026-12-08T10:00:00Z" }));
+  await deliver("orders/create", { created_at: "2026-12-08T10:00:00Z" });
+  net.shopifyStatus = 403;
+  const job = runJobs();
+  await new Promise(r => setTimeout(r, 15_000)); // halfway the first 30s pause
+  net.shopifyStatus = 200;
+  await job;
+  assert.equal(google.get(2026, "Dec", "C9"), 90);
+});
+
+test("a hanging Shopify or exchange rate connection ends in an error, not an endless wait", async () => {
+  google.addFile(2026, [["Dec", 12]]);
+  for (const host of ["test.invalid", "api.frankfurter.dev"]) {
+    net.hang = new Set([host]);
+    await deliver("orders/create", { created_at: "2026-12-08T10:00:00Z" });
+    await assert.rejects(runJobs(), host === "test.invalid" ? /No answer from test.invalid/ : /no exchange rate/);
+  }
+  assert.deepEqual(google.writes, []);
 });

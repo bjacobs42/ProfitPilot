@@ -71,3 +71,9 @@ test("ads: rows arriving on a retry are used", async () => {
 test("ads: a persistent error is thrown, never returned as zero", async () => {
   await assert.rejects(getAdSpendByDate(["02-09-2026"], async () => { throw new Error("403"); }, 1), /403/);
 });
+
+test("ads: a hanging connection is given up on and retried", async () => {
+  let calls = 0;
+  const spend = await getAdSpendByDate(["02-09-2026"], () => ++calls < 2 ? new Promise(() => {}) : Promise.resolve([row("2026-09-02", 106.46)]));
+  assert.equal(spend.get("02-09-2026"), 106.46);
+});

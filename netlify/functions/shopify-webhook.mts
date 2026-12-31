@@ -1,7 +1,6 @@
 import type { Handler, HandlerEvent } from "@netlify/functions";
 import { verifyWebhookSignature } from "../../src/shopify.js";
-import { isoToAmsterdamDDMMYYYY } from "../../src/dates.js";
-import { syncShopifyDays } from "../../src/sync.js";
+import { affectedDates, handOff } from "../../src/events.js";
 
 const HANDLED_TOPICS = new Set([
   "orders/create",
@@ -20,21 +19,8 @@ async function processEvent(topic: string, payload: Record<string, unknown>): Pr
   }
 
   const dates = affectedDates(payload);
-  console.log(`[webhook] ${topic} → recalculating ${dates.join(", ")}`);
-  const { changes, errors } = await syncShopifyDays(dates);
-  for (const c of changes) console.log(`[webhook] ${c.dateStr} ${c.field}: ${c.before} → ${c.after}`);
-  if (errors.length) throw new Error(errors.join("; "));
-}
-
-// The days an event can change. For an order that is its order date plus every
-// refund date, because cancelling an order also changes how its refund counts.
-// For a refund event the payload is the refund itself.
-export function affectedDates(payload: Record<string, unknown>): string[] {
-  const refunds = Array.isArray(payload.refunds) ? payload.refunds as Array<{ created_at?: unknown }> : [];
-  const stamps = [payload.created_at, ...refunds.map(r => r.created_at)];
-  const dates = stamps.filter((s): s is string => typeof s === "string").map(isoToAmsterdamDDMMYYYY);
-  if (dates.length === 0) throw new Error("event has no created_at");
-  return [...new Set(dates)];
+  console.log(`[webhook] ${topic} → handing over ${dates.join(", ")}`);
+  await handOff(dates);
 }
 
 export const handler: Handler = async (event: HandlerEvent) => {
@@ -61,9 +47,9 @@ export const handler: Handler = async (event: HandlerEvent) => {
     return { statusCode: 500, body: "Configuration error" };
   }
 
-  // Every event recalculates whole days from Shopify and overwrites them, so
-  // receiving the same event twice gives the same result. That makes it safe to
-  // answer with an error on failure: Shopify then sends the event again.
+  // Shopify only waits 5 seconds, so the calculation runs in a background
+  // function. An error here means the event was not handed over: Shopify then
+  // sends it again. Later failures are retried by the background function.
   try {
     await processEvent(topic, JSON.parse(rawBody) as Record<string, unknown>);
     return { statusCode: 200, body: "OK" };

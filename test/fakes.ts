@@ -6,6 +6,7 @@ import type { ShopifyOrder } from "../src/shopify.js";
 
 process.env.SHOPIFY_STORE_DOMAIN = "test.invalid";
 process.env.SHOPIFY_ACCESS_TOKEN = "test";
+process.env.URL = "https://site.invalid";
 process.env.SHOPIFY_WEBHOOK_SECRET = "test-secret";
 process.env.SPREADSHEET_NAME_PREFIX = "Test Sheet";
 delete process.env.GOOGLE_DRIVE_FOLDER_ID;
@@ -152,10 +153,21 @@ export class FakeNet {
   fxStatus = 200;
   pageSize = 250;
   shopifyCalls = 0;
+  handoffs: Array<{ body: string; signature: string }> = [];
+  handoffStatus = 202;
+  hang = new Set<string>(); // hosts that accept a request but never answer
 
   install() {
-    globalThis.fetch = (async (input: any) => {
+    globalThis.fetch = (async (input: any, init: any = {}) => {
       const url = new URL(String(input));
+      if (this.hang.has(url.host)) {
+        return new Promise((_, reject) => init.signal?.addEventListener("abort", () => reject(init.signal.reason)));
+      }
+      if (url.host === "site.invalid") {
+        if (url.pathname !== "/.netlify/functions/shopify-event-background") throw new Error(`Unexpected path ${url.pathname}`);
+        if (this.handoffStatus === 202) this.handoffs.push({ body: init.body, signature: init.headers["x-signature"] });
+        return new Response(null, { status: this.handoffStatus });
+      }
       if (url.host === "test.invalid") {
         this.shopifyCalls++;
         if (this.shopifyStatus !== 200) return new Response("down", { status: this.shopifyStatus });

@@ -1,4 +1,5 @@
 import { google, sheets_v4 } from "googleapis";
+import { withTimeout } from "./http.js";
 
 // Dutch month names used as worksheet tab names
 const MONTH_TABS = [
@@ -52,12 +53,22 @@ export function spreadsheetName(year: number): string {
   return `${prefix} ${year}`;
 }
 
+const GOOGLE_TIMEOUT_MS = 20_000;
+
+// Every Sheets and Drive call goes through this method, sign-in included. The
+// library's own timeout option does not cover a connection that never answers.
+class TimedGoogleAuth extends google.auth.GoogleAuth {
+  override async request(...args: Parameters<InstanceType<typeof google.auth.GoogleAuth>["request"]>) {
+    return withTimeout(super.request(...args), GOOGLE_TIMEOUT_MS, "Google");
+  }
+}
+
 function buildAuth() {
   const clientEmail = process.env.GOOGLE_CLIENT_EMAIL;
   const privateKey  = process.env.GOOGLE_PRIVATE_KEY;
   if (!clientEmail) throw new Error("GOOGLE_CLIENT_EMAIL is not set");
   if (!privateKey)  throw new Error("GOOGLE_PRIVATE_KEY is not set");
-  return new google.auth.GoogleAuth({
+  return new TimedGoogleAuth({
     credentials: {
       client_email: clientEmail,
       // Netlify stores \n as a literal backslash-n in env vars
