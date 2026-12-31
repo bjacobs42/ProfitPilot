@@ -15,6 +15,10 @@ Event-driven automation that keeps a Google Sheets profit tracker up to date.
 ```
 src/
   dates.ts          — Amsterdam timezone helpers (all date logic lives here)
+  currency.ts       — USD→EUR rate per day (Frankfurter/ECB)
+  sync.ts           — compares fresh totals with the sheet and writes only differences; nightly + ads runs
+  year.ts           — creates next year's spreadsheet (Template tab only)
+  retry.ts          — retry helper
   sheets.ts         — Google Sheets + Drive client (read, write, tab management)
   shopify.ts        — Shopify REST API client + HMAC verification
   googleads.ts      — Google Ads REST API client (OAuth2, GAQL query)
@@ -31,6 +35,7 @@ public/
 scripts/
   test-connection.ts    — npm run test:connection  (Sheets auth + read/write smoke test)
   send-test-webhook.ts  — npm run test:webhook [topic]  (sends signed fake webhook)
+  dry-run.ts            — npm run dry-run -- YYYY-MM-DD YYYY-MM-DD  (shows changes, read-only Google sign-in)
   test-ads.ts           — npm run test:ads [DD-MM-YYYY]  (Google Ads API smoke test)
 ```
 
@@ -44,14 +49,14 @@ Row layout (CSV reference: `BJ _ Profit Sheet 2026 - Juni.csv`):
 |-----|-------|------------|
 | A | Day name (Monday…) | `populateMonthDates` on tab creation |
 | B | Date (DD-MM-YYYY) | `populateMonthDates` on tab creation |
-| C | Gross Revenue | Shopify sync (EUR, converted from native USD via live FX rate) |
-| D | Refunds | Shopify sync (EUR, converted from native USD via live FX rate) |
+| C | Gross Revenue | Shopify sync (EUR, converted from native USD at that day's rate) |
+| D | Refunds | Shopify sync (EUR, converted from native USD at that day's rate) |
 | E | % Refund | formula |
 | F | Net Revenue | formula (user-managed: Gross − Refund, i.e. `C - D`) |
 | G | Cost of Goods | formula |
 | H | Ad Spend | Google Ads sync |
 | I | Guy Fee | **manual** |
-| J | Transactions | **manual** |
+| J | Transactions | formula (fee % of gross) |
 | K | Team Costs | **manual** |
 | L | Operations | formula/manual |
 | M | Gross Profit | formula |
@@ -75,12 +80,10 @@ Spreadsheet name: `"${SPREADSHEET_NAME_PREFIX} ${year}"` (env default: `"BJ Prof
 - `nowInAmsterdam()` → `{year, month, day}` for today
 - `isoToAmsterdamDDMMYYYY(iso)` → `"DD-MM-YYYY"`
 - `isoToYMD(iso)` → `{year, month, day}`
-- `dayBoundsAmsterdam(dateStr)` → `{start, end}` ISO strings with correct DST offset — used for Shopify API filters
+- `dayBoundsAmsterdam(dateStr)` → `{start, end}` ISO strings, each with its own offset (they differ on the two clock-change days)
 
 ### `src/sheets.ts`
-- `readDayValues(sheets, id, tab, day)` → `{grossRevenueEur, refunds}` via `UNFORMATTED_VALUE`
-- `writeDayTotals(sheets, id, tab, day, totals, adSpend?)` → writes C, D, optionally H
-- `writeAdSpend(sheets, id, tab, day, adSpend)` → writes only column H
+- `readDayValues` / `writeDayTotals` → single-day read/write, only used by `test-connection.ts`; syncs go through `writeDays` in `src/sync.ts`
 - `adjustMonthRows(sheets, id, tab, month, year)` → adds/removes rows to match month length; detects current row count by scanning col B for `DD-MM-YYYY` pattern
 - `createMonthTab(sheets, id, tab, year, month, allSheets)` → duplicates Template, adjusts rows, populates dates
 - `populateMonthDates(sheets, id, tab, year, month)` → writes A1, A2:A{N}, B2:B{N}, B{totalsRow}
@@ -88,19 +91,18 @@ Spreadsheet name: `"${SPREADSHEET_NAME_PREFIX} ${year}"` (env default: `"BJ Prof
 - Auth: `GOOGLE_CLIENT_EMAIL` + `GOOGLE_PRIVATE_KEY` (service account, `\n` escaped in env)
 
 ### `src/shopify.ts`
-- `calculateDayTotals(dateStr)` → `{refunds, grossRevenueEur}` — fetches orders + refunds in parallel, both in native USD, then converts to EUR via `getUsdToEurRate()` (`src/currency.ts`) before returning — Shopify's store currency is USD, but Ad Spend (Google Ads) is EUR, so everything is normalized to EUR to keep ROAS/profit formulas consistent. Net Revenue (col F) is a user-managed sheet formula (Gross − Refund), not written by this code.
+- `calculateDays(dateStrs)` → EUR gross and refunds per day. Sales are found by `created_at`, refunds by `updated_at` (status refunded / partially_refunded) and then by refund date; all pages are read. A day without an exchange rate is absent from the result.
+- `isVoidSale(order)` → cancelled, nothing shipped, fully refunded (or never paid): sale **and** refund are left out. If anything shipped or the refund was partial, both stay in. `SHIPPED_DESPITE_CANCELLED_SHIPMENT` lists orders that did leave the warehouse although Shopify shows the shipment as cancelled.
 - `verifyWebhookSignature(rawBody, sig)` → HMAC-SHA256 with `SHOPIFY_WEBHOOK_SECRET`
-- `shopifyGet` has retry logic: backs off using `Retry-After` header on 429, up to 3 attempts
+- `shopifyFetch` retries network errors and 5xx, and backs off using `Retry-After` on 429
 - API version: `2024-10`
 
 ### `src/currency.ts`
-- `getUsdToEurRate()` → live daily USD→EUR rate from the free, keyless Frankfurter API (`api.frankfurter.dev`, ECB-backed), cached per UTC calendar day at module scope — intentionally not a hardcoded rate (a stale hardcoded `EUR_USD_RATE` previously caused a real revenue-inflation bug)
+- `getUsdToEurRates(dateStrs)` → each day's own USD→EUR rate from the free, keyless Frankfurter API (ECB-backed); weekends/holidays use the last published rate. No rate → the day is absent and must not be written. Never fall back to today's rate.
 
 ### `src/googleads.ts`
-- `getAdSpendForDate(dateStr)` → EUR spend as a number
-- Auth: OAuth2 via `google.auth.OAuth2` from `googleapis` package (no extra dependency)
-- Uses Google Ads REST API v17, GAQL query on `campaign` resource
-- Returns `sum(costMicros) / 1_000_000`
+- `getAdSpendByDate(dateStrs)` → EUR spend per day. No row from Google is retried, then left out with a warning — it is never treated as 0.
+- Auth: the same Google service account as the sheet
 
 ---
 
@@ -111,16 +113,14 @@ Spreadsheet name: `"${SPREADSHEET_NAME_PREFIX} ${year}"` (env default: `"BJ Prof
 | `scheduled-sync-background.mts` | `0 4 * * *` | 04:00 | 05:00 (winter) / 06:00 (summer) |
 | `ads-sync.mts` | `0 2,14 * * *` | 02:00, 14:00 | 03:00 & 15:00 (winter) / 04:00 & 16:00 (summer) |
 
-`ads-sync.mts` runs twice: the 02:00 UTC firing is an "end of day" reconcile for **yesterday**
-(Amsterdam), giving Google Ads a few extra hours past midnight to finalize its reporting data;
-the 14:00 UTC firing is an intraday update for **today** (Amsterdam). Both invocations share one
-handler, which picks the target date by checking whether the Amsterdam local hour at invocation
-time is before or after noon — see `isMorningRunAmsterdam()` in `ads-sync.mts`.
+`ads-sync.mts` re-fetches the last 14 days on each run: the 02:00 UTC run up to yesterday
+(Amsterdam), the 14:00 UTC run up to today.
+
+The nightly run rewrites last month and this month up to yesterday, each day in the
+spreadsheet of its own year. In December it also creates next year's file if missing.
 
 `scheduled-sync-background.mts` is a Netlify **background function** (`-background` suffix) —
-it gets up to 15 minutes of execution instead of the 26s synchronous cap. This is required
-because Shopify calls are rate-limited to ~1.8 req/s (see `src/shopify.ts`), and a full
-previous-month reconcile can be 60+ calls, which would otherwise exceed the synchronous timeout.
+it gets up to 15 minutes of execution instead of the synchronous cap.
 
 ---
 
@@ -135,7 +135,7 @@ previous-month reconcile can be 60+ calls, which would otherwise exceed the sync
 | `SHOPIFY_STORE_DOMAIN` | shopify.ts | e.g. `store.myshopify.com` |
 | `SHOPIFY_ACCESS_TOKEN` | shopify.ts | `shpat_...` |
 | `SHOPIFY_WEBHOOK_SECRET` | shopify.ts | Same secret for all webhook topics |
-| `MANUAL_SYNC_SECRET` | manual-sync.mts | Empty string is valid (matches empty env var) |
+| `MANUAL_SYNC_SECRET` | manual-sync.mts | Required — manual sync refuses to run when blank |
 | `GOOGLE_ADS_DEVELOPER_TOKEN` | googleads.ts | From Ads Manager → Tools → API Centre |
 | `GOOGLE_ADS_CUSTOMER_ID` | googleads.ts | 10-digit sub-account ID, hyphens stripped internally |
 | `GOOGLE_ADS_LOGIN_CUSTOMER_ID` | googleads.ts | Required — MCC manager account ID |
@@ -155,6 +155,8 @@ Topics: `orders/create`, `orders/updated`, `orders/cancelled`, `refunds/create`,
 
 ```bash
 npm run dev              # netlify dev — functions on :8888, UI at /
+npm test                 # Automated tests (no network)
+npm run dry-run -- 2026-12-01 2026-12-31  # What a sync would change, writes nothing
 npm run test:connection  # Sheets auth smoke test (writes canary, restores)
 npm run test:webhook     # Send signed fake webhook (server must be running)
 npm run test:ads         # Google Ads API smoke test [DD-MM-YYYY optional]
@@ -173,7 +175,8 @@ curl -X POST http://localhost:8888/.netlify/functions/ads-sync
 
 - **Only C, D, H are ever written automatically** — all other columns are manual or formula-driven. Net Revenue (F) is a user-managed formula (Gross − Refund), not written by the sync. Never add writes to other columns without explicit instruction.
 - **Recalculation strategy** — never increment; always fetch the full day from Shopify and overwrite.
-- **Rate limits** — Shopify allows ~2 req/s per store. Every `shopifyGet` call is serialized through a module-level rate limiter in `src/shopify.ts` (~1.8 req/s, small headroom under the cap), so callers don't need to manage concurrency themselves — this is what protects `scheduled-sync-background.mts`'s `Promise.allSettled` per-month reconcile (up to 31 days × 2 calls concurrently) from 429s. A large reconcile can therefore take 30s+ wall clock, which is why that function is a Netlify **background function** rather than synchronous (see "Scheduled functions" above). Manual sync still processes days sequentially for simplicity, but no longer relies on that alone for rate-limit safety.
-- **`writeDayTotals` vs `writeAdSpend`** — keep these separate so Shopify and Ads syncs never overwrite each other's columns.
+- **Rate limits** — Shopify allows ~2 req/s per store; every call goes through the module-level limiter in `src/shopify.ts`.
+- **Webhooks** — failures return 500 so Shopify resends; recalculating and overwriting whole days makes duplicates harmless.
+- **Row check** — a row is only written if its date in column B is the expected day and year.
 - **Number format** — read with `UNFORMATTED_VALUE` (returns raw numbers, not `"€ 0,00"`). Write JavaScript numbers with `valueInputOption: "RAW"` — the sheet's locale formatting applies automatically.
 - **Template tab** — month tabs are created by duplicating a hidden `"Template"` sheet. `adjustMonthRows` then deletes/inserts rows to match the month's actual day count, using the previous row as a formatting template.
