@@ -11,6 +11,6 @@
     "rootDir": ".",
     "resolveJsonModule": true
   },
-  "include": ["netlify/**/*", "src/**/*"],
+  "include": ["netlify/**/*", "src/**/*", "test/**/*", "scripts/dry-run.ts"],
   "exclude": ["node_modules"]
 }

@@ -6,6 +6,8 @@
     "dev": "netlify dev",
     "build": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
+    "test": "tsx --test test/*.test.ts",
+    "dry-run": "tsx scripts/dry-run.ts",
     "test:connection": "tsx scripts/test-connection.ts",
     "test:webhook": "tsx scripts/send-test-webhook.ts",
     "test:ads": "tsx scripts/test-ads.ts"

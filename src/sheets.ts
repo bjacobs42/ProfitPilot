@@ -26,7 +26,7 @@ export const COL = {
   COG:         "G", // formula — never write
   AD_SPEND:    "H", // write: Google Ads spend (EUR)
   GUY_FEE:     "I", // manual — never write
-  TRANSACTIONS:"J", // write: Shopify order count
+  TRANSACTIONS:"J", // formula (fee % of gross) — never write
   TEAM_COSTS:  "K", // manual — never write
   OPERATIONS:  "L", // formula/manual — never write
   GROSS_PROFIT:"M", // formula — never write
@@ -89,6 +89,12 @@ export async function getDriveClient() {
   return cachedDrive;
 }
 
+// Lets tests and the read-only dry run supply their own clients.
+export function setGoogleClients(clients: { sheets: sheets_v4.Sheets; drive: ReturnType<typeof google.drive> }) {
+  cachedSheets = clients.sheets;
+  cachedDrive = clients.drive;
+}
+
 // Find a spreadsheet by name via Drive search
 export async function findSpreadsheetId(name: string): Promise<string | null> {
   const drive = await getDriveClient();
@@ -96,7 +102,9 @@ export async function findSpreadsheetId(name: string): Promise<string | null> {
     q: `name='${name}' and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false`,
     fields: "files(id, name)",
   });
-  return res.data.files?.[0]?.id ?? null;
+  const files = res.data.files ?? [];
+  if (files.length > 1) throw new Error(`${files.length} spreadsheets are named "${name}" — rename or remove the extra ones`);
+  return files[0]?.id ?? null;
 }
 
 // List worksheet tabs in a spreadsheet
@@ -160,25 +168,6 @@ export async function writeDayTotals(
   await sheets.spreadsheets.values.batchUpdate({
     spreadsheetId,
     requestBody: { valueInputOption: "RAW", data },
-  });
-}
-
-// Write only the Ad Spend column (I) for one day — does not touch any Shopify columns.
-export async function writeAdSpend(
-  sheets: sheets_v4.Sheets,
-  spreadsheetId: string,
-  tabName: string,
-  dayOfMonth: number,
-  adSpend: number,
-): Promise<void> {
-  const row = dayToRow(dayOfMonth);
-  const r2 = (n: number) => Math.round(n * 100) / 100;
-  await sheets.spreadsheets.values.batchUpdate({
-    spreadsheetId,
-    requestBody: {
-      valueInputOption: "RAW",
-      data: [{ range: `'${tabName}'!${COL.AD_SPEND}${row}`, values: [[r2(adSpend)]] }],
-    },
   });
 }
 

@@ -1,15 +1,7 @@
 import type { Handler, HandlerEvent } from "@netlify/functions";
-import { verifyWebhookSignature, calculateDayTotals } from "../../src/shopify.js";
-import { isoToAmsterdamDDMMYYYY, isoToYMD } from "../../src/dates.js";
-import {
-  getSheetsClient,
-  findSpreadsheetId,
-  listSheets,
-  writeDayTotals,
-  createMonthTab,
-  spreadsheetName,
-  monthTabName,
-} from "../../src/sheets.js";
+import { verifyWebhookSignature } from "../../src/shopify.js";
+import { isoToAmsterdamDDMMYYYY } from "../../src/dates.js";
+import { syncShopifyDays } from "../../src/sync.js";
 
 const HANDLED_TOPICS = new Set([
   "orders/create",
@@ -27,49 +19,22 @@ async function processEvent(topic: string, payload: Record<string, unknown>): Pr
     return;
   }
 
-  // Determine the affected date
-  let isoDate: string;
-  if (topic === "refunds/create") {
-    isoDate = String(payload.created_at ?? payload.processed_at ?? new Date().toISOString());
-  } else {
-    isoDate = String(payload.created_at ?? new Date().toISOString());
-  }
+  const dates = affectedDates(payload);
+  console.log(`[webhook] ${topic} → recalculating ${dates.join(", ")}`);
+  const { changes, errors } = await syncShopifyDays(dates);
+  for (const c of changes) console.log(`[webhook] ${c.dateStr} ${c.field}: ${c.before} → ${c.after}`);
+  if (errors.length) throw new Error(errors.join("; "));
+}
 
-  const dateStr = isoToAmsterdamDDMMYYYY(isoDate);
-  const { year, month, day } = isoToYMD(isoDate);
-
-  console.log(`[webhook] ${topic} → recalculating ${dateStr}`);
-
-  // Kick off the Shopify fetch immediately — it has no dependency on the
-  // Sheets lookup below, so let them run concurrently instead of serially.
-  // Attach a no-op handler so an early return below (before we await it)
-  // can't turn a rejection into an unhandled rejection; the real error still
-  // surfaces at `await totalsPromise`.
-  const totalsPromise = calculateDayTotals(dateStr);
-  totalsPromise.catch(() => {});
-
-  // Find the spreadsheet for this year
-  const sheetName = spreadsheetName(year);
-  const spreadsheetId = await findSpreadsheetId(sheetName);
-  if (!spreadsheetId) {
-    console.error(`Spreadsheet not found: ${sheetName}`);
-    return;
-  }
-
-  const sheets = await getSheetsClient();
-  let allSheets = await listSheets(sheets, spreadsheetId);
-  const tabName = monthTabName(month);
-  if (!allSheets.some(s => s.properties?.title === tabName)) {
-    const created = await createMonthTab(sheets, spreadsheetId, tabName, year, month, allSheets);
-    if (!created) return;
-    allSheets = await listSheets(sheets, spreadsheetId);
-  }
-
-  const totals = await totalsPromise;
-  console.log(`[webhook] ${dateStr} totals:`, totals);
-
-  await writeDayTotals(sheets, spreadsheetId, tabName, day, totals);
-  console.log(`[webhook] Updated row for ${dateStr}`);
+// The days an event can change. For an order that is its order date plus every
+// refund date, because cancelling an order also changes how its refund counts.
+// For a refund event the payload is the refund itself.
+export function affectedDates(payload: Record<string, unknown>): string[] {
+  const refunds = Array.isArray(payload.refunds) ? payload.refunds as Array<{ created_at?: unknown }> : [];
+  const stamps = [payload.created_at, ...refunds.map(r => r.created_at)];
+  const dates = stamps.filter((s): s is string => typeof s === "string").map(isoToAmsterdamDDMMYYYY);
+  if (dates.length === 0) throw new Error("event has no created_at");
+  return [...new Set(dates)];
 }
 
 export const handler: Handler = async (event: HandlerEvent) => {
@@ -96,19 +61,14 @@ export const handler: Handler = async (event: HandlerEvent) => {
     return { statusCode: 500, body: "Configuration error" };
   }
 
-  // Respond to Shopify immediately; process async
-  // Netlify background functions would be ideal here, but we process inline
-  // within the 10s window. Recalculation is a single Shopify API call + one
-  // batchUpdate, so this fits comfortably.
-  const payload = JSON.parse(rawBody) as Record<string, unknown>;
-
+  // Every event recalculates whole days from Shopify and overwrites them, so
+  // receiving the same event twice gives the same result. That makes it safe to
+  // answer with an error on failure: Shopify then sends the event again.
   try {
-    await processEvent(topic, payload);
+    await processEvent(topic, JSON.parse(rawBody) as Record<string, unknown>);
     return { statusCode: 200, body: "OK" };
   } catch (err) {
     console.error(`[webhook] Failed processing ${topic}:`, err);
-    // Return 200 to prevent Shopify from retrying unrecoverable errors.
-    // Legitimate transient failures will be caught by daily reconciliation.
-    return { statusCode: 200, body: "Logged" };
+    return { statusCode: 500, body: "Processing failed" };
   }
 };

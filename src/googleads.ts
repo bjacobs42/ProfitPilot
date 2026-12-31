@@ -1,4 +1,6 @@
 import { google } from "googleapis";
+import { dayNumber, toIsoDate } from "./dates.js";
+import { sleep } from "./retry.js";
 
 const ADS_API_VERSION = "v24";
 
@@ -15,11 +17,11 @@ async function getAccessToken(): Promise<string> {
   return token;
 }
 
-// dateStr: "DD-MM-YYYY" (sheet format)
-export async function getAdSpendForDate(dateStr: string): Promise<number> {
-  const [dd, mm, yyyy] = dateStr.split("-");
-  const gaqlDate = `${yyyy}-${mm}-${dd}`; // YYYY-MM-DD for GAQL
+interface AdRow { segments?: { date?: string }; metrics?: { costMicros?: string } }
 
+// One row per day. Queries the account total rather than a campaign list, so
+// spend of a campaign that was removed later still counts.
+async function fetchAdRows(start: string, end: string): Promise<AdRow[]> {
   const customerId  = (process.env.GOOGLE_ADS_CUSTOMER_ID ?? "").replace(/-/g, "");
   const developerToken = process.env.GOOGLE_ADS_DEVELOPER_TOKEN;
   const loginCustomerId = (process.env.GOOGLE_ADS_LOGIN_CUSTOMER_ID ?? "").replace(/-/g, "");
@@ -28,43 +30,61 @@ export async function getAdSpendForDate(dateStr: string): Promise<number> {
   if (!developerToken)  throw new Error("GOOGLE_ADS_DEVELOPER_TOKEN is not set");
   if (!loginCustomerId) throw new Error("GOOGLE_ADS_LOGIN_CUSTOMER_ID is not set");
 
-  const accessToken = await getAccessToken();
-
-  const headers: Record<string, string> = {
-    "Authorization":   `Bearer ${accessToken}`,
-    "developer-token": developerToken,
-    "Content-Type":    "application/json",
-    "login-customer-id": loginCustomerId,
-  };
-
   const res = await fetch(
     `https://googleads.googleapis.com/${ADS_API_VERSION}/customers/${customerId}/googleAds:search`,
     {
       method: "POST",
-      headers,
+      headers: {
+        "Authorization":     `Bearer ${await getAccessToken()}`,
+        "developer-token":   developerToken,
+        "Content-Type":      "application/json",
+        "login-customer-id": loginCustomerId,
+      },
       body: JSON.stringify({
         query: `
-          SELECT metrics.cost_micros
-          FROM campaign
-          WHERE segments.date = '${gaqlDate}'
-            AND campaign.status != 'REMOVED'
+          SELECT segments.date, metrics.cost_micros
+          FROM customer
+          WHERE segments.date BETWEEN '${toIsoDate(start)}' AND '${toIsoDate(end)}'
         `,
       }),
     }
   );
+  if (!res.ok) throw new Error(`Google Ads API failed: ${res.status} ${await res.text()}`);
+  return (await res.json() as { results?: AdRow[] }).results ?? [];
+}
 
-  if (!res.ok) {
-    throw new Error(`Google Ads API failed: ${res.status} ${await res.text()}`);
+// EUR spend per day. Google returning no row for a day is not the same as
+// spending nothing: it is retried, and a day that stays missing is left out of
+// the result (with a warning) so the value already in the sheet is kept.
+export async function getAdSpendByDate(
+  dateStrs: string[],
+  fetchRows: typeof fetchAdRows = fetchAdRows,
+  retryDelayMs = 2000,
+): Promise<Map<string, number>> {
+  const sorted = [...dateStrs].sort((a, b) => dayNumber(a) - dayNumber(b));
+  const spend = new Map<string, number>();
+  if (sorted.length === 0) return spend;
+
+  const ATTEMPTS = 3;
+  let answered = false;
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
+    try {
+      const rows = await fetchRows(sorted[0], sorted[sorted.length - 1]);
+      answered = true;
+      for (const dateStr of sorted) {
+        const row = rows.find(r => r.segments?.date === toIsoDate(dateStr));
+        if (row) spend.set(dateStr, Number(row.metrics?.costMicros ?? 0) / 1_000_000);
+      }
+      if (spend.size === sorted.length) return spend;
+    } catch (err) {
+      lastError = err;
+    }
+    if (attempt < ATTEMPTS) await sleep(retryDelayMs * attempt);
   }
 
-  const data = await res.json() as {
-    results?: Array<{ metrics?: { costMicros?: string } }>;
-  };
-
-  const totalMicros = (data.results ?? []).reduce(
-    (sum, row) => sum + Number(row.metrics?.costMicros ?? 0),
-    0,
-  );
-
-  return totalMicros / 1_000_000;
+  if (!answered) throw lastError;
+  const missing = sorted.filter(d => !spend.has(d));
+  console.warn(`[ads] WARNING: Google Ads returned no data for ${missing.join(", ")} after ${ATTEMPTS} attempts — existing sheet values kept`);
+  return spend;
 }

@@ -8,7 +8,7 @@
  */
 
 import "dotenv/config";
-import { getAdSpendForDate } from "../src/googleads.js";
+import { getAdSpendByDate } from "../src/googleads.js";
 import { isoToAmsterdamDDMMYYYY } from "../src/dates.js";
 
 async function main() {
@@ -17,8 +17,8 @@ async function main() {
 
   console.log(`\nFetching ad spend for ${dateStr}…\n`);
 
-  const spend = await getAdSpendForDate(dateStr);
-  console.log(`✓  Ad spend: ${spend.toFixed(2)}\n`);
+  const spend = (await getAdSpendByDate([dateStr])).get(dateStr);
+  console.log(spend === undefined ? "❌  No data returned\n" : `✓  Ad spend: ${spend.toFixed(2)}\n`);
 }
 
 main().catch(err => { console.error(err); process.exit(1); });
