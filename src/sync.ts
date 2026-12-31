@@ -1,7 +1,7 @@
 import type { sheets_v4 } from "googleapis";
 import { addDays, dateRange, dayNumber, nowInAmsterdam, parseDateStr, toDateStr } from "./dates.js";
 import { getAdSpendByDate } from "./googleads.js";
-import { calculateDays } from "./shopify.js";
+import { calculateDays, daysOfVoidedOrders } from "./shopify.js";
 import {
   COL, createMonthTab, dayToRow, findSpreadsheetId, getSheetsClient, listSheets, monthTabName, spreadsheetName,
 } from "./sheets.js";
@@ -147,6 +147,8 @@ function report(tag: string, result: SyncResult): void {
 
 // Nightly: all of last month plus this month up to yesterday. On 1–31 January
 // "last month" is December, which goes to the previous year's spreadsheet.
+// Older days are included when an order from then was cancelled in this period,
+// so a lost Shopify event cannot leave its sale behind.
 export async function runNightlySync(now: Date = new Date()): Promise<void> {
   const today = nowInAmsterdam(now);
   const errors: string[] = [];
@@ -165,7 +167,10 @@ export async function runNightlySync(now: Date = new Date()): Promise<void> {
   const prev = today.month === 1
     ? { year: today.year - 1, month: 12, day: 1 }
     : { year: today.year, month: today.month - 1, day: 1 };
-  const result = await syncShopifyDays(dateRange(toDateStr(prev), addDays(toDateStr(today), -1)));
+  const start = toDateStr(prev);
+  const yesterday = addDays(toDateStr(today), -1);
+  const voided = (await daysOfVoidedOrders(start)).filter(d => dayNumber(d) <= dayNumber(yesterday));
+  const result = await syncShopifyDays([...dateRange(start, yesterday), ...voided]);
   report("nightly", { changes: result.changes, errors: [...errors, ...result.errors] });
 }
 

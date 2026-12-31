@@ -166,6 +166,7 @@ export class FakeNet {
           .filter(o => Date.parse(o.created_at) >= (at("created_at_min") ?? -Infinity))
           .filter(o => Date.parse(o.created_at) <= (at("created_at_max") ?? Infinity))
           .filter(o => Date.parse(o.updated_at) >= (at("updated_at_min") ?? -Infinity))
+          .filter(o => q.get("status") !== "cancelled" || o.cancelled_at !== null)
           .filter(o => !q.has("financial_status") || q.get("financial_status") === o.financial_status)
           .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
         const from = Number(q.get("from") ?? 0);

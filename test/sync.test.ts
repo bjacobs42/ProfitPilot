@@ -131,3 +131,47 @@ test("manual sync refuses when no password is configured", async () => {
   assert.equal((await call("")).statusCode, 401);
   assert.equal(net.shopifyCalls, 0);
 });
+
+// Sold on 15 January, cancelled unshipped and fully refunded later on.
+const soldInJanuary = (cancelledAt: string) => order({
+  created_at: "2027-01-15T10:00:00Z", cancelled_at: cancelledAt, financial_status: "refunded",
+  refunds: [refund(cancelledAt, "100.00")], updated_at: cancelledAt,
+});
+
+test("sold in January, cancelled in February: the event clears the January sale", async () => {
+  const file = google.addFile(2027, [["Jan", 1], ["Feb", 2]]);
+  file.tabs.find(t => t.title === "Jan")!.cells.set("C16", 90);
+  const o = soldInJanuary("2027-02-10T10:00:00Z");
+  net.orders.push(o);
+  assert.equal((await send("orders/cancelled", o)).statusCode, 200);
+  assert.equal(google.get(2027, "Jan", "C16"), 0);
+  assert.equal(google.get(2027, "Feb", "D11"), 0);
+});
+
+test("sold in January, cancelled in February, event lost: the nightly run clears the January sale", async () => {
+  const file = google.addFile(2027, [["Jan", 1], ["Feb", 2]]);
+  file.tabs.find(t => t.title === "Jan")!.cells.set("C16", 90);
+  net.orders.push(soldInJanuary("2027-02-10T10:00:00Z"));
+  await runNightlySync(new Date("2027-02-11T04:00:00Z"));
+  assert.equal(google.get(2027, "Jan", "C16"), 0);
+  assert.equal(google.get(2027, "Feb", "D11"), 0);
+});
+
+test("cancelled months later, event lost: the nightly run still clears the old sale", async () => {
+  const file = google.addFile(2027, [["Jan", 1], ["Apr", 4], ["Mei", 5]]);
+  file.tabs.find(t => t.title === "Jan")!.cells.set("C16", 90);
+  net.orders.push(soldInJanuary("2027-05-10T10:00:00Z"));
+  await runNightlySync(new Date("2027-05-11T04:00:00Z"));
+  assert.equal(google.get(2027, "Jan", "C16"), 0);
+  assert.equal(google.get(2027, "Mei", "D11"), 0);
+});
+
+test("refunded first, cancelled months later, event lost: the nightly run clears the old refund too", async () => {
+  const file = google.addFile(2027, [["Jan", 1], ["Feb", 2], ["Apr", 4], ["Mei", 5]]);
+  file.tabs.find(t => t.title === "Jan")!.cells.set("C16", 90);
+  file.tabs.find(t => t.title === "Feb")!.cells.set("D11", 90);
+  net.orders.push({ ...soldInJanuary("2027-02-10T10:00:00Z"), cancelled_at: "2027-05-10T10:00:00Z", updated_at: "2027-05-10T10:00:00Z" });
+  await runNightlySync(new Date("2027-05-11T04:00:00Z"));
+  assert.equal(google.get(2027, "Jan", "C16"), 0);
+  assert.equal(google.get(2027, "Feb", "D11"), 0);
+});

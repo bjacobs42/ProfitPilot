@@ -117,7 +117,8 @@ Spreadsheet name: `"${SPREADSHEET_NAME_PREFIX} ${year}"` (env default: `"BJ Prof
 (Amsterdam), the 14:00 UTC run up to today.
 
 The nightly run rewrites last month and this month up to yesterday, each day in the
-spreadsheet of its own year. In December it also creates next year's file if missing.
+spreadsheet of its own year. It also recalculates the sale and refund days of orders cancelled
+in that period, however old, so a lost webhook cannot leave a voided sale behind. In December it also creates next year's file if missing.
 
 `scheduled-sync-background.mts` is a Netlify **background function** (`-background` suffix) —
 it gets up to 15 minutes of execution instead of the synchronous cap.

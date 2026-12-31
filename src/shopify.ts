@@ -161,6 +161,16 @@ export function isVoidSale(order: ShopifyOrder): boolean {
   return refunded >= parseFloat(order.total_price) - 0.005;
 }
 
+// Sale and refund days of orders voided since the given day. Cancelling can undo
+// a sale from any earlier month, so these days need recalculating even when they
+// are older than the period being synced.
+export async function daysOfVoidedOrders(sinceDateStr: string): Promise<string[]> {
+  const orders = await fetchAllOrders({ status: "cancelled", updated_at_min: dayBoundsAmsterdam(sinceDateStr).start });
+  return orders.filter(isVoidSale)
+    .flatMap(o => [o.created_at, ...(o.refunds ?? []).map(r => r.created_at)])
+    .map(isoToAmsterdamDDMMYYYY);
+}
+
 // USD totals for one Amsterdam day.
 export function dayTotalsUsd(orders: ShopifyOrder[], dateStr: string): { gross: number; refunds: number } {
   let gross = 0;
