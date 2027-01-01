@@ -118,6 +118,46 @@ test("new year file: a copy without Template is discarded, not published", async
   assert.equal(google.files.filter(f => !f.trashed).length, 1);
 });
 
+test("new month tab: a 31-day month gets 31 dated rows and totals right below them", async () => {
+  google.addFile(2027, []);
+  const res = await writeDays([{ dateStr: "01-01-2027", grossRevenueEur: 5 }]);
+  assert.deepEqual(res.errors, []);
+  assert.equal(google.get(2027, "Jan", "A32"), "Sunday");
+  assert.equal(google.get(2027, "Jan", "B33"), "Januari");
+  assert.equal(google.get(2027, "Jan", "C33"), "=SUM(C2:C32)");
+  assert.equal(google.get(2027, "Jan", "B34"), undefined);
+});
+
+test("new month tab: a 28-day month loses the extra rows", async () => {
+  google.addFile(2027, []);
+  await writeDays([{ dateStr: "01-02-2027", grossRevenueEur: 5 }]);
+  assert.equal(google.get(2027, "Feb", "A29"), "Sunday");
+  assert.equal(google.get(2027, "Feb", "B30"), "Februari");
+  assert.equal(google.get(2027, "Feb", "N30"), "=SUM(N2:N29)");
+});
+
+test("new month tab: a misplaced totals row fails, removes the tab, and the next run builds it cleanly", async () => {
+  const file = google.addFile(2027, []);
+  google.insertTwice = true;
+  const res = await writeDays([{ dateStr: "01-01-2027", grossRevenueEur: 5 }]);
+  assert.match(res.errors[0], /totals row is not at row 33/);
+  assert.deepEqual(file.tabs.map(t => t.title), ["Template"]);
+  assert.deepEqual(google.writes, []);
+
+  google.insertTwice = false;
+  assert.deepEqual((await writeDays([{ dateStr: "01-01-2027", grossRevenueEur: 5 }])).errors, []);
+  assert.equal(google.get(2027, "Jan", "B33"), "Januari");
+  assert.equal(google.get(2027, "Jan", "C2"), 5);
+});
+
+test("new month tab: a Template without its totals label is refused", async () => {
+  const file = google.addFile(2027, []);
+  file.tabs[0].cells.delete("B32");
+  const res = await writeDays([{ dateStr: "01-01-2027", grossRevenueEur: 5 }]);
+  assert.match(res.errors[0], /no "\[month\]" totals row/);
+  assert.deepEqual(file.tabs.map(t => t.title), ["Template"]);
+});
+
 test("a tab holding another year's dates is never written to", async () => {
   const file = google.addFile(2027, []);
   file.tabs.push(google.tab("Dec", 12, 2026));

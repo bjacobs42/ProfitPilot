@@ -185,10 +185,36 @@ export async function writeDayTotals(
 // Totals-row columns that hold a =SUM(X2:X{lastDataRow}) formula in Template.
 const TOTALS_SUM_COLUMNS = ["C", "D", "F", "G", "H", "I", "J", "K", "L", "M", "N"];
 
-// Adjust the number of data rows in a newly duplicated month tab to match
-// daysInMonth. Detects current row count by scanning column B for date values,
-// then deletes excess rows or inserts new ones (inheriting format from the row
-// above) so the sheet has exactly the right structure before dates are written.
+// Template marks its totals row with this text in column B; populateMonthDates
+// replaces it with the month name.
+const TOTALS_LABEL = "[month]";
+const DATE_PATTERN = /^\d{2}-\d{2}-\d{4}$/;
+
+// Number of day rows in a freshly duplicated tab: the rows between the header
+// and the "[month]" totals row, all of which must hold a date. Throws when the
+// layout is anything else, so a tab is never adjusted on a guess.
+async function countTemplateDayRows(
+  sheets: sheets_v4.Sheets,
+  spreadsheetId: string,
+  tabName: string,
+): Promise<number> {
+  const res = await sheets.spreadsheets.values.get({
+    spreadsheetId,
+    range: `'${tabName}'!B2:B`,
+  });
+  const colB = (res.data.values ?? []).map(([val]) => String(val ?? ""));
+  const totalsIndex = colB.indexOf(TOTALS_LABEL);
+  if (totalsIndex < 0) throw new Error(`${tabName}: no "${TOTALS_LABEL}" totals row in column B`);
+  if (colB.indexOf(TOTALS_LABEL, totalsIndex + 1) >= 0) throw new Error(`${tabName}: more than one "${TOTALS_LABEL}" row in column B`);
+  const notDate = colB.slice(0, totalsIndex).findIndex(val => !DATE_PATTERN.test(val));
+  if (notDate >= 0) throw new Error(`${tabName}: row ${notDate + 2} above the totals row holds no date`);
+  return totalsIndex;
+}
+
+// Adjust the number of day rows in a newly duplicated month tab to match
+// daysInMonth: deletes excess rows or inserts new ones just above the totals
+// row (inheriting format from the row above), then checks the result before
+// pointing the totals at the new range.
 export async function adjustMonthRows(
   sheets: sheets_v4.Sheets,
   spreadsheetId: string,
@@ -205,21 +231,7 @@ export async function adjustMonthRows(
     ?.properties?.sheetId;
   if (sheetId == null) throw new Error(`Tab not found: ${tabName}`);
 
-  // Detect current data row count by scanning col B from row 2 downward.
-  // Track the furthest matching row instead of stopping at the first gap —
-  // a stray blank row before the totals row must not be mistaken for the
-  // end of the data range.
-  const res = await sheets.spreadsheets.values.get({
-    spreadsheetId,
-    range: `'${tabName}'!B2:B`,
-  });
-  const datePattern = /^\d{2}-\d{2}-\d{4}$/;
-  const colB = res.data.values ?? [];
-  let currentDataRows = 0;
-  colB.forEach(([val], i) => {
-    if (datePattern.test(val ?? "")) currentDataRows = i + 1;
-  });
-
+  const currentDataRows = await countTemplateDayRows(sheets, spreadsheetId, tabName);
   const diff = daysInMonth - currentDataRows;
   if (diff === 0) return;
 
@@ -278,12 +290,21 @@ export async function adjustMonthRows(
 
   await sheets.spreadsheets.batchUpdate({ spreadsheetId, requestBody: { requests } });
 
+  // The totals row must now sit right below the last day. If it does not (for
+  // example the insert was applied twice, as happened to Jan 2027), stop
+  // before the totals are rewritten onto the wrong row.
+  const lastDataRow = daysInMonth + 1;
+  const totalsRow = daysInMonth + 2;
+  const res = await sheets.spreadsheets.values.get({ spreadsheetId, range: `'${tabName}'!B${totalsRow}` });
+  const label = String(res.data.values?.[0]?.[0] ?? "");
+  if (label !== TOTALS_LABEL) {
+    throw new Error(`${tabName}: after adjusting rows the totals row is not at row ${totalsRow} (found "${label}")`);
+  }
+
   // Inserting/deleting rows shifts the totals row itself down/up correctly,
   // but does not extend or shrink its =SUM(X2:X31) ranges — those stay
   // pinned to Template's original day count. Rewrite them to match the
   // actual month length so totals don't silently exclude/include rows.
-  const lastDataRow = daysInMonth + 1;
-  const totalsRow = daysInMonth + 2;
   await sheets.spreadsheets.values.batchUpdate({
     spreadsheetId,
     requestBody: {
@@ -325,8 +346,21 @@ export async function createMonthTab(
     },
   });
 
-  await adjustMonthRows(sheets, spreadsheetId, tabName, month, year);
-  await populateMonthDates(sheets, spreadsheetId, tabName, year, month);
+  // A half-built tab is removed again, so the next run starts from Template
+  // instead of skipping a tab that already exists.
+  try {
+    await adjustMonthRows(sheets, spreadsheetId, tabName, month, year);
+    await populateMonthDates(sheets, spreadsheetId, tabName, year, month);
+  } catch (err) {
+    const created = (await listSheets(sheets, spreadsheetId)).find(s => s.properties?.title === tabName);
+    if (created?.properties?.sheetId != null) {
+      await sheets.spreadsheets.batchUpdate({
+        spreadsheetId,
+        requestBody: { requests: [{ deleteSheet: { sheetId: created.properties.sheetId } }] },
+      }).catch(() => {});
+    }
+    throw new Error(`Creating tab ${tabName} failed, tab removed: ${err instanceof Error ? err.message : String(err)}`);
+  }
 
   console.log(`[month-create] Created and populated tab: ${tabName}`);
   return true;

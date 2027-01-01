@@ -28,11 +28,16 @@ export class FakeGoogle {
   files: File[] = [];
   writes: string[] = [];
   copyError?: Error;
+  insertTwice = false; // applies every row insert twice, as happened to Jan 2027
   private nextId = 1;
 
   addFile(year: number, months: Array<[string, number]>, withTemplate = true): File {
     const tabs: Tab[] = [];
-    if (withTemplate) tabs.push(this.tab("Template", 6, 2026));
+    if (withTemplate) {
+      const template = this.tab("Template", 6, 2026);
+      template.cells.set("B32", "[month]");
+      tabs.push(template);
+    }
     for (const [title, month] of months) tabs.push(this.tab(title, month, year));
     const file = { id: `f${this.nextId++}`, name: `Test Sheet ${year}`, trashed: false, tabs };
     this.files.push(file);
@@ -73,6 +78,17 @@ export class FakeGoogle {
               f.tabs.push({ sheetId: 1000 + this.nextId++, title: r.duplicateSheet.newSheetName, cells: new Map(src.cells) });
             } else if (r.deleteSheet) {
               f.tabs = f.tabs.filter(t => t.sheetId !== r.deleteSheet.sheetId);
+            } else if (r.insertDimension || r.deleteDimension) {
+              const { sheetId, startIndex, endIndex } = (r.insertDimension ?? r.deleteDimension).range;
+              const t = f.tabs.find(x => x.sheetId === sheetId)!;
+              const shift = (r.insertDimension ? 1 : -1) * (endIndex - startIndex) * (r.insertDimension && this.insertTwice ? 2 : 1);
+              const moved = new Map<string, Cell>();
+              for (const [key, v] of t.cells) {
+                const row = +key.slice(1);
+                if (row <= startIndex) moved.set(key, v);                             // above: stays
+                else if (r.insertDimension || row > endIndex) moved.set(`${key[0]}${row + shift}`, v);
+              }
+              t.cells = moved;
             } else if (r.updateSheetProperties) {
               f.tabs.find(t => t.sheetId === r.updateSheetProperties.properties.sheetId)!.hidden = false;
             }

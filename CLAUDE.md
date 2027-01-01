@@ -87,7 +87,7 @@ Spreadsheet name: `"${SPREADSHEET_NAME_PREFIX} ${year}"` (env default: `"BJ Prof
 
 ### `src/sheets.ts`
 - `readDayValues` / `writeDayTotals` → single-day read/write, only used by `test-connection.ts`; syncs go through `writeDays` in `src/sync.ts`
-- `adjustMonthRows(sheets, id, tab, month, year)` → adds/removes rows to match month length; detects current row count by scanning col B for `DD-MM-YYYY` pattern
+- `adjustMonthRows(sheets, id, tab, month, year)` → adds/removes rows to match month length; finds the day rows by the `[month]` label Template has in col B of its totals row, and checks the totals row landed at `daysInMonth + 2` before rewriting its sums (throws otherwise). `createMonthTab` deletes a tab it could not finish, so the next run starts over from Template
 - `createMonthTab(sheets, id, tab, year, month, allSheets)` → duplicates Template, adjusts rows, populates dates
 - `populateMonthDates(sheets, id, tab, year, month)` → writes A1, A2:A{N}, B2:B{N}, B{totalsRow}
 - `findSpreadsheetId(name)` → Drive search by exact name
